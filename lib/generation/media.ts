@@ -80,6 +80,7 @@ export async function tmpDir(prefix: string) {
 }
 
 export function ffmpegPath(): string {
+  if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     return require("ffmpeg-static") as string;
@@ -95,7 +96,14 @@ export async function ffmpeg(args: string[], timeout = 240000) {
   } catch {
     throw new Error("ffmpeg binary is missing");
   }
-  return run(bin, args, { timeout, maxBuffer: 1024 * 1024 * 32 });
+  try {
+    return await run(bin, args, { timeout, maxBuffer: 1024 * 1024 * 32 });
+  } catch (e) {
+    const err = e as { stderr?: string; message?: string; killed?: boolean };
+    const detail = String(err.stderr || err.message || "unknown error").trim();
+    const tail = detail.split("\n").slice(-6).join("\n");
+    throw new Error(`ffmpeg ${args[0] || ""} failed${err.killed ? " (stopped)" : ""}: ${tail}`);
+  }
 }
 
 export function safeName(s: string) {

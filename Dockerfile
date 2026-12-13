@@ -33,6 +33,7 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages "edge-tts>=7.3
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV FFMPEG_PATH=/usr/bin/ffmpeg
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next

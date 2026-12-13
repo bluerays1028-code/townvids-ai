@@ -137,7 +137,7 @@ export async function processVideo(videoId: string) {
     await logError("Video generation failed", { videoId, message });
     await db.video.update({
       where: { id: videoId },
-      data: { status: "FAILED", error: message.slice(0, 500), stage: "Failed", progress: 100 },
+      data: { status: "FAILED", error: message.length > 500 ? `${message.slice(0, 140)}\n...\n${message.slice(-340)}` : message, stage: "Failed", progress: 100 },
     });
   }
 }
