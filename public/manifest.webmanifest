@@ -1,0 +1,10 @@
+{
+  "name": "TownVids AI",
+  "short_name": "TownVids",
+  "description": "AI Roblox-style town video generator",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07060f",
+  "theme_color": "#07060f",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

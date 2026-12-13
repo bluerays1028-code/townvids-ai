@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.gitignore
+storage
+prisma/dev.db
+prisma/dev.db-journal
+.env
+*.log
+*.tsbuildinfo
+OWNER_SETUP_TOKEN.txt
+stats-page.png

@@ -1,0 +1,200 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  name               String?
+  passwordHash       String?
+  role               String    @default("USER")
+  plan               String    @default("FREE")
+  banned             Boolean   @default(false)
+  suspendedUntil     DateTime?
+  emailVerified      Boolean   @default(false)
+  verifyToken        String?
+  resetToken         String?
+  resetExpires       DateTime?
+  setupToken         String?
+  dailyLimitOverride Int?
+  monthlyLimitOverride Int?
+  createdAt          DateTime  @default(now())
+  lastLoginAt        DateTime?
+  videos             Video[]
+  afk                AfkCampaign[]
+  socials            SocialAccount[]
+  notifications      Notification[]
+  usage              UsageLog[]
+  prompts            SavedPrompt[]
+}
+
+model Video {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title        String
+  prompt       String
+  style        String    @default("comedy")
+  environment  String    @default("brookhaven")
+  characters   String    @default("[]")
+  durationSec  Int       @default(30)
+  aspectRatio  String    @default("9:16")
+  voice        String    @default("narrator")
+  engine       String    @default("auto")
+  status       String    @default("QUEUED")
+  progress     Int       @default(0)
+  stage        String    @default("Queued")
+  filePath     String?
+  thumbPath    String?
+  subtitlePath String?
+  scriptJson   String?
+  error        String?
+  costCents    Int       @default(0)
+  source       String    @default("MANUAL")
+  attempts     Int       @default(0)
+  createdAt    DateTime  @default(now())
+  startedAt    DateTime?
+  completedAt  DateTime?
+  afkId        String?
+  afk          AfkCampaign? @relation(fields: [afkId], references: [id], onDelete: SetNull)
+  publishes    PublishRecord[]
+  @@index([userId, status])
+}
+
+model SavedPrompt {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  text      String
+  style     String   @default("comedy")
+  createdAt DateTime @default(now())
+}
+
+model AfkCampaign {
+  id             String    @id @default(cuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  status         String    @default("ACTIVE")
+  style          String    @default("drama")
+  environment    String    @default("brookhaven")
+  theme          String    @default("")
+  targetPlatform String    @default("YOUTUBE")
+  videosRequested Int      @default(4)
+  videosDone     Int       @default(0)
+  intervalMin    Int       @default(30)
+  dailyLimit     Int       @default(6)
+  autoPublish    Boolean   @default(false)
+  aspectRatio    String    @default("9:16")
+  durationSec    Int       @default(30)
+  voice          String    @default("narrator")
+  nextRunAt      DateTime  @default(now())
+  lastRunAt      DateTime?
+  createdAt      DateTime  @default(now())
+  videos         Video[]
+}
+
+model SocialAccount {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platform      String
+  accountName   String
+  accountId     String?
+  accessToken   String?
+  refreshToken  String?
+  expiresAt     DateTime?
+  scope         String?
+  status        String    @default("CONNECTED")
+  connectedAt   DateTime  @default(now())
+  @@unique([userId, platform])
+}
+
+model PublishRecord {
+  id           String    @id @default(cuid())
+  videoId      String
+  video        Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  platform     String
+  status       String    @default("PENDING")
+  title        String
+  description  String    @default("")
+  hashtags     String    @default("")
+  scheduledFor DateTime?
+  remoteUrl    String?
+  remoteId     String?
+  error        String?
+  createdAt    DateTime  @default(now())
+}
+
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+model Plan {
+  id            String   @id
+  name          String
+  priceCents    Int      @default(0)
+  interval      String   @default("month")
+  dailyVideos   Int      @default(3)
+  monthlyVideos Int      @default(30)
+  maxDuration   Int      @default(30)
+  afkAllowed    Boolean  @default(false)
+  socialAllowed Boolean  @default(false)
+  aiModels      String   @default("builtin")
+  features      String   @default("[]")
+  active        Boolean  @default(true)
+  sortOrder     Int      @default(0)
+}
+
+model UsageLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  kind      String
+  units     Int      @default(1)
+  costCents Int      @default(0)
+  meta      String   @default("{}")
+  createdAt DateTime @default(now())
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String   @default("")
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model ErrorLog {
+  id        String   @id @default(cuid())
+  level     String   @default("error")
+  message   String
+  meta      String   @default("{}")
+  createdAt DateTime @default(now())
+}
+
+model PageBlock {
+  id        String   @id @default(cuid())
+  slug      String   @default("home")
+  kind      String
+  order     Int      @default(0)
+  visible   Boolean  @default(true)
+  data      String   @default("{}")
+}
+
+model TrafficEvent {
+  id        String   @id @default(cuid())
+  path      String
+  referrer  String?
+  createdAt DateTime @default(now())
+}

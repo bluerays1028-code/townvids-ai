@@ -1,0 +1,107 @@
+import { execFile } from "child_process";
+import { promisify } from "util";
+import fs from "fs/promises";
+import path from "path";
+import os from "os";
+
+const run = promisify(execFile);
+
+export const STORAGE = process.env.STORAGE_DIR
+  ? path.resolve(process.env.STORAGE_DIR)
+  : path.join(process.cwd(), "storage");
+
+export async function ensureDirs() {
+  for (const d of ["videos", "thumbs", "audio", "tmp", "frames"]) {
+    await fs.mkdir(path.join(STORAGE, d), { recursive: true });
+  }
+}
+
+const LOOK_VOICE: Record<string, { voice: string; pitch: string; rate: string }> = {
+  kid: { voice: "en-US-AnaNeural", pitch: "+35Hz", rate: "+8%" },
+  girl: { voice: "en-US-JennyNeural", pitch: "+10Hz", rate: "+3%" },
+  cop: { voice: "en-US-BrianNeural", pitch: "-20Hz", rate: "+0%" },
+  adult: { voice: "en-US-AvaNeural", pitch: "+0Hz", rate: "+0%" },
+  elder: { voice: "en-US-MichelleNeural", pitch: "-10Hz", rate: "-8%" },
+  bully: { voice: "en-US-ChristopherNeural", pitch: "-25Hz", rate: "+2%" },
+  rich: { voice: "en-GB-RyanNeural", pitch: "-10Hz", rate: "-3%" },
+  npc: { voice: "en-US-EricNeural", pitch: "+20Hz", rate: "+6%" },
+};
+
+export function voiceFor(look: string, narratorVoice: string) {
+  return LOOK_VOICE[look] ?? { voice: narratorVoice, pitch: "+0Hz", rate: "+0%" };
+}
+
+export async function synthSpeech(text: string, outFile: string, voice: string, pitch = "+0Hz", rate = "+0%") {
+  const clean = text.replace(/\s+/g, " ").slice(0, 500);
+  await run(
+    "edge-tts",
+    ["--voice", voice, `--pitch=${pitch}`, `--rate=${rate}`, "--text", clean, "--write-media", outFile],
+    { timeout: 60000 }
+  );
+  const stat = await fs.stat(outFile);
+  if (!stat.size) throw new Error("TTS returned an empty file");
+  return outFile;
+}
+
+export async function probeDuration(file: string): Promise<number> {
+  const ffprobe = guessFfprobe();
+  if (ffprobe) {
+    try {
+      const { stdout } = await run(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file]);
+      const d = parseFloat(stdout.trim());
+      if (!Number.isNaN(d) && d > 0) return d;
+    } catch {
+      /* fall back */
+    }
+  }
+  // Fallback: estimate from mp3 bitrate = 48kbps mono (edge-tts default)
+  const stat = await fs.stat(file);
+  return Math.max(0.8, (stat.size * 8) / 48000);
+}
+
+function guessFfprobe() {
+  const candidates = [
+    "/usr/bin/ffprobe",
+    path.join(path.dirname(process.execPath), "ffprobe"),
+  ];
+  return candidates.find((c) => {
+    try {
+      require("fs").accessSync(c);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export async function tmpDir(prefix: string) {
+  await ensureDirs();
+  return fs.mkdtemp(path.join(STORAGE, "tmp", `${prefix}-`));
+}
+
+export function ffmpegPath(): string {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require("ffmpeg-static") as string;
+  } catch {
+    return "ffmpeg";
+  }
+}
+
+export async function ffmpeg(args: string[], timeout = 240000) {
+  const bin = ffmpegPath();
+  try {
+    await fs.access(bin);
+  } catch {
+    throw new Error("ffmpeg binary is missing");
+  }
+  return run(bin, args, { timeout, maxBuffer: 1024 * 1024 * 32 });
+}
+
+export function safeName(s: string) {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "video";
+}
+
+export function tmpRoot() {
+  return os.tmpdir();
+}

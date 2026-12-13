@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: townvids-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: townvids-data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        value: file:/data/townvids.db
+      - key: STORAGE_DIR
+        value: /data/storage
+      - key: APP_SECRET
+        generateValue: true
+      - key: OWNER_EMAIL
+        value: bluerays1028@gmail.com
+      - key: SITE_URL
+        sync: false

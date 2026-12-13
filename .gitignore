@@ -1,0 +1,14 @@
+node_modules
+.next
+.env
+storage/videos/*
+storage/thumbs/*
+storage/audio/*
+storage/tmp/*
+!storage/videos/.gitkeep
+prisma/dev.db
+prisma/dev.db-journal
+OWNER_SETUP_TOKEN.txt
+*.log
+*.tsbuildinfo
+stats-page.png
