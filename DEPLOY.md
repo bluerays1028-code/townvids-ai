@@ -1,5 +1,23 @@
 # Deploy TownVids AI to a public URL
 
+## Live app
+
+| Item | Value |
+| --- | --- |
+| URL | https://townvids-ai-production.up.railway.app |
+| Health | https://townvids-ai-production.up.railway.app/api/health |
+| Code | https://github.com/bluerays1028-code/townvids-ai |
+| Host | Railway, project `townvids-ai`, service `townvids-ai` |
+| Disk | Volume `townvids-ai-volume` at `/data` (500 MB) |
+
+Railway does not deploy on a Git push here. To send a new version:
+
+```bash
+npx @railway/cli up -y --service townvids-ai
+```
+
+Set `RAILWAY_API_TOKEN` in your shell first. Do not put the token in a file.
+
 ## Read this first: Vercel and Netlify do not work for this app
 
 Vercel and Netlify run short-lived functions. They do not give this app what it needs:
