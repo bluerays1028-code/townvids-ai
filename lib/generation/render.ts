@@ -217,10 +217,10 @@ export async function renderVideo(opts: {
 
   const finalFile = opts.outFile;
   await fs.mkdir(path.dirname(finalFile), { recursive: true });
-  const encode = ["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", finalFile];
+  const encode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-threads", "2", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", finalFile];
   try {
     if (!subImages.length) throw new Error("no subtitles");
-    const args: string[] = ["-y", "-i", silent];
+    const args: string[] = ["-y", "-filter_threads", "1", "-i", silent];
     const filters: string[] = [];
     subImages.forEach((img) => {
       args.push("-loop", "1", "-framerate", "10", "-i", img);
