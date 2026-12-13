@@ -4,7 +4,7 @@ FROM node:22-bookworm-slim AS deps
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 python3-pip ffmpeg ca-certificates openssl \
   && rm -rf /var/lib/apt/lists/*
-RUN python3 -m pip install --no-cache-dir --break-system-packages "edge-tts>=6.1.0,<7"
+RUN python3 -m pip install --no-cache-dir --break-system-packages "edge-tts>=7.3.1,<8"
 
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -28,7 +28,7 @@ FROM node:22-bookworm-slim AS runner
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 python3-pip ffmpeg ca-certificates openssl \
   && rm -rf /var/lib/apt/lists/*
-RUN python3 -m pip install --no-cache-dir --break-system-packages "edge-tts>=6.1.0,<7"
+RUN python3 -m pip install --no-cache-dir --break-system-packages "edge-tts>=7.3.1,<8"
 
 WORKDIR /app
 ENV NODE_ENV=production
