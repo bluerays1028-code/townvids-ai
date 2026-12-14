@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Users, Video, Settings2, KeyRound, ScrollText, LayoutDashboard, Shield, Plus, Trash2, RefreshCw, Save, Zap } from "lucide-react";
+import { Users, Video, Settings2, KeyRound, ScrollText, LayoutDashboard, Shield, Plus, Trash2, RefreshCw, Save, Zap, Copy, Check } from "lucide-react";
 
 type Stats = {
   users: number; todayUsers: number; videos: number; todayVideos: number; completed: number; failed: number;
@@ -41,6 +41,12 @@ const GROUPS: { prefix: string; title: string; hint: string }[] = [
 
 const SECRETS = ["gen.falKey", "gen.openaiKey", "social.youtubeClientSecret", "social.tiktokClientSecret", "social.instagramClientSecret", "billing.stripeKey", "billing.stripeWebhookSecret"];
 
+const SOCIAL_APPS: { platform: string; label: string; idKey: string; idEnv: string; secretKey: string; secretEnv: string; callback: string }[] = [
+  { platform: "YouTube Shorts", label: "YouTube Shorts", idKey: "social.youtubeClientId", idEnv: "YOUTUBE_CLIENT_ID", secretKey: "social.youtubeClientSecret", secretEnv: "YOUTUBE_CLIENT_SECRET", callback: "/api/social/youtube/callback" },
+  { platform: "TikTok", label: "TikTok", idKey: "social.tiktokClientKey", idEnv: "TIKTOK_CLIENT_KEY", secretKey: "social.tiktokClientSecret", secretEnv: "TIKTOK_CLIENT_SECRET", callback: "/api/social/tiktok/callback" },
+  { platform: "Instagram Reels", label: "Instagram Reels", idKey: "social.instagramClientId", idEnv: "INSTAGRAM_CLIENT_ID", secretKey: "social.instagramClientSecret", secretEnv: "INSTAGRAM_CLIENT_SECRET", callback: "/api/social/instagram/callback" },
+];
+
 export function AdminClient({ email }: { email: string }) {
   const [tab, setTab] = useState("overview");
   const [stats, setStats] = useState<Stats | null>(null);
@@ -55,6 +61,8 @@ export function AdminClient({ email }: { email: string }) {
   const [logs, setLogs] = useState<Log[]>([]);
   const [msg, setMsg] = useState("");
   const [newUser, setNewUser] = useState({ email: "", plan: "FREE", password: "" });
+  const [origin, setOrigin] = useState("");
+  const [copied, setCopied] = useState("");
 
   const load = useCallback(async (section: string) => {
     const res = await fetch(`/api/admin?section=${section}`);
@@ -69,6 +77,12 @@ export function AdminClient({ email }: { email: string }) {
   }, []);
 
   useEffect(() => { load(tab === "keys" ? "settings" : tab); }, [tab, load]);
+  useEffect(() => { setOrigin(window.location.origin); }, []);
+  function copy(text: string) {
+    navigator.clipboard?.writeText(text);
+    setCopied(text);
+    setTimeout(() => setCopied(""), 1500);
+  }
   useEffect(() => {
     const t = setInterval(() => load("overview"), 15000);
     return () => clearInterval(t);
@@ -292,6 +306,40 @@ export function AdminClient({ email }: { email: string }) {
           <div className="card flex flex-wrap items-center justify-between gap-2 p-4">
             <p className="text-sm text-white/60">Changes save to the database and show on the live site right away.</p>
             <button onClick={saveSettings} className="btn btn-primary !py-2"><Save size={14} /> Save changes</button>
+          </div>
+
+          <div className="card p-5">
+            <h2 className="font-bold">Social apps · Client ID and Client Secret</h2>
+            <p className="text-xs text-white/40">
+              Put these exact redirect URIs in each developer app. Then type the Client ID and Client Secret below and press Save changes. Secrets are encrypted and never shown again.
+            </p>
+            <div className="mt-4 space-y-4">
+              {SOCIAL_APPS.map((app) => {
+                const uri = `${origin}${app.callback}`;
+                const idSet = Boolean(settings[app.idKey]);
+                const secretSet = Boolean(hasSecret[app.secretKey]);
+                return (
+                  <div key={app.platform} className="rounded-xl border border-white/10 bg-black/30 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold">{app.label}</p>
+                      <span className="text-[0.65rem] text-white/40">
+                        Client ID: {idSet ? "set" : "not set"} · Client Secret: {secretSet ? "set" : "not set"}
+                      </span>
+                    </div>
+                    <label className="label mt-2">Redirect URI (callback URL)</label>
+                    <div className="flex gap-2">
+                      <input className="input !text-xs" readOnly value={uri} onFocus={(e) => e.target.select()} />
+                      <button onClick={() => copy(uri)} className="btn btn-ghost shrink-0 !px-3 !py-1.5 !text-xs">
+                        {copied === uri ? <Check size={13} /> : <Copy size={13} />} {copied === uri ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <p className="mt-2 text-[0.65rem] text-white/35">
+                      Env names if you prefer Railway variables: <code>{app.idEnv}</code> and <code>{app.secretEnv}</code>.
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
           {GROUPS.filter((g) => (tab === "keys" ? ["gen.", "social.", "billing."].includes(g.prefix) : true)).map((g) => (
             <div key={g.prefix} className="card p-5">

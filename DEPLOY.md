@@ -62,6 +62,24 @@ They share one database and one storage folder.
 
 Optional keys (add later in the owner dashboard, not here): YouTube, TikTok, Instagram, Stripe, OpenAI, fal.ai.
 
+## Social apps: redirect URIs and variable names
+
+Use these exact callback URLs on the live site. The app builds them from the request origin.
+
+| Platform | Redirect URI |
+| --- | --- |
+| YouTube Shorts | `https://townvids-ai-production.up.railway.app/api/social/youtube/callback` |
+| TikTok | `https://townvids-ai-production.up.railway.app/api/social/tiktok/callback` |
+| Instagram Reels | `https://townvids-ai-production.up.railway.app/api/social/instagram/callback` |
+
+Client ID and Client Secret can go in the **Owner dashboard → API keys → Social integrations** (encrypted in the database), or in Railway variables with these names:
+
+| Platform | Client ID | Client Secret |
+| --- | --- | --- |
+| YouTube | `YOUTUBE_CLIENT_ID` | `YOUTUBE_CLIENT_SECRET` |
+| TikTok | `TIKTOK_CLIENT_KEY` | `TIKTOK_CLIENT_SECRET` |
+| Instagram | `INSTAGRAM_CLIENT_ID` | `INSTAGRAM_CLIENT_SECRET` |
+
 ## Option 1: Railway (recommended)
 
 ### Step 1: Put the code on GitHub
