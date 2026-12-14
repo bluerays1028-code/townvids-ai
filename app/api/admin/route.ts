@@ -16,7 +16,10 @@ export async function GET(req: Request) {
     const settings = await getSettings(true);
     const secrets = ["gen.falKey", "gen.openaiKey", "social.youtubeClientSecret", "social.tiktokClientSecret", "social.instagramClientSecret", "billing.stripeKey", "billing.stripeWebhookSecret"];
     const hasSecret = Object.fromEntries(secrets.map((k) => [k, Boolean(settings[k])]));
-    return NextResponse.json({ settings: Object.fromEntries(Object.entries(settings).filter(([k]) => !secrets.includes(k))), hasSecret, defaults: DEFAULT_SETTINGS });
+    // Keep a blank row for each secret so the owner dashboard can show an input box.
+    const visible = Object.fromEntries(Object.entries(settings).filter(([k]) => !secrets.includes(k)));
+    for (const k of secrets) visible[k] = "";
+    return NextResponse.json({ settings: visible, hasSecret, defaults: DEFAULT_SETTINGS });
   }
 
   if (section === "users") {
