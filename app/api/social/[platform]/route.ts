@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { requireUser } from "@/lib/auth";
 import { buildAuthUrl, platformConfig, type Platform } from "@/lib/social";
 import { randomToken } from "@/lib/auth";
+import { requestOrigin } from "@/lib/site-url";
 
 export const runtime = "nodejs";
 
@@ -22,11 +23,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ platform: strin
       { status: 400 }
     );
   }
-  const url = new URL(req.url);
   const state = randomToken(12) + "." + user.id;
   const store = await cookies();
   store.set("oauth_state", state, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 600 });
-  const authUrl = await buildAuthUrl(platform, state, url.origin);
+  const authUrl = await buildAuthUrl(platform, state, requestOrigin(req));
   if (!authUrl) return NextResponse.json({ error: "Could not build the login URL." }, { status: 500 });
   return NextResponse.redirect(authUrl);
 }

@@ -44,6 +44,9 @@ export async function platformConfig(platform: Platform) {
 }
 
 export function redirectUri(platform: Platform, baseUrl: string) {
+  // An explicit <PLATFORM>_REDIRECT_URI wins, so a host can pin the exact URI.
+  const override = process.env[`${platform}_REDIRECT_URI`];
+  if (override) return override;
   return `${baseUrl}/api/social/${platform.toLowerCase()}/callback`;
 }
 
