@@ -141,15 +141,25 @@ export async function exchangeCode(platform: Platform, code: string, baseUrl: st
   const tokenRes = await fetch(`https://graph.facebook.com/v21.0/oauth/access_token?${new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, redirect_uri: uri, code })}`);
   const tok = await tokenRes.json();
   if (tok.error) throw new Error(tok.error.message || "Instagram token exchange failed");
-  const pages = await fetch(`https://graph.facebook.com/v21.0/me/accounts?access_token=${tok.access_token}`).then((r) => r.json());
-  const page = pages.data?.[0];
+  type Page = { id: string; name: string; access_token?: string; instagram_business_account?: { id: string } };
+  const pages = (await fetch(
+    `https://graph.facebook.com/v21.0/me/accounts?fields=id,name,access_token,instagram_business_account&access_token=${tok.access_token}`,
+  ).then((r) => r.json())) as { data?: Page[]; error?: { message?: string } };
+  if (pages.error) throw new Error(pages.error.message || "Could not read your Facebook Pages.");
+  // Instagram publishing needs the Instagram Business account ID, not the Page ID.
+  const page = (pages.data || []).find((p) => p.instagram_business_account?.id);
+  if (!page) {
+    throw new Error(
+      "No Instagram Business account is linked to your Facebook Page. Link one, then connect Instagram again.",
+    );
+  }
   return {
-    accessToken: page?.access_token || tok.access_token,
+    accessToken: page.access_token || tok.access_token,
     refreshToken: null,
-    expiresAt: page ? null : new Date(Date.now() + 5184000 * 1000),
+    expiresAt: page.access_token ? null : new Date(Date.now() + 5184000 * 1000),
     scope: PLATFORM_INFO.INSTAGRAM.scopes.join(","),
-    accountName: page?.name || "Instagram account",
-    accountId: page?.id || null,
+    accountName: page.name || "Instagram account",
+    accountId: page.instagram_business_account!.id,
   };
 }
 
