@@ -1,6 +1,7 @@
 import { db } from "../db";
 import { getSettings } from "../settings";
-import { uploadYouTube, uploadTikTok, uploadInstagram, refreshToken, videoAbsPath, type Platform } from "./index";
+import { uploadYouTube, uploadTikTok, uploadInstagram, videoAbsPath, type Platform } from "./index";
+import { getAccessToken, markNeedsReconnect, refreshAccountToken, isAuthError } from "./tokens";
 import { logError } from "../ratelimit";
 import { siteUrl } from "../site-url";
 
@@ -31,25 +32,44 @@ export async function runPublish(opts: {
   });
 
   try {
-    let accessToken = account.accessToken;
-    if (account.expiresAt && account.expiresAt.getTime() < Date.now() + 60000 && account.refreshToken) {
-      const r = await refreshToken(opts.platform, account.refreshToken);
-      accessToken = r.accessToken;
-      await db.socialAccount.update({ where: { id: account.id }, data: { accessToken, expiresAt: r.expiresAt } });
-    }
+    // Decrypt the saved token and refresh it before the upload when it is old.
+    let accessToken = await getAccessToken(account, opts.platform);
     const file = videoAbsPath(video.filePath);
     let result: { id: string; url: string; raw: string };
 
-    if (opts.platform === "YOUTUBE") {
-      result = await uploadYouTube({ accessToken, file, title: opts.title, description: opts.description, hashtags: opts.hashtags });
-    } else if (opts.platform === "TIKTOK") {
-      result = await uploadTikTok({ accessToken, file, title: opts.title, description: opts.description, hashtags: opts.hashtags });
-    } else {
+    const upload = async (token: string) => {
+      if (opts.platform === "YOUTUBE") {
+        return uploadYouTube({ accessToken: token, file, title: opts.title, description: opts.description, hashtags: opts.hashtags });
+      }
+      if (opts.platform === "TIKTOK") {
+        return uploadTikTok({ accessToken: token, file, title: opts.title, description: opts.description, hashtags: opts.hashtags });
+      }
       const s = await getSettings();
-      const publicUrl = `${siteUrl()}${video.filePath}`;
       if (!s["social.instagramClientId"]) throw new Error("Instagram is not configured.");
-      result = await uploadInstagram({ accessToken, accountId: account.accountId || "", publicUrl, caption: `${opts.title}\n\n${opts.description}\n\n${opts.hashtags}` });
+      const publicUrl = `${siteUrl()}${video.filePath}`;
+      return uploadInstagram({ accessToken: token, accountId: account.accountId || "", publicUrl, caption: `${opts.title}\n\n${opts.description}\n\n${opts.hashtags}` });
+    };
+
+    try {
+      result = await upload(accessToken);
+    } catch (e) {
+      // The platform rejected the token (for example access_token_invalid).
+      // Refresh once from the saved refresh token, then retry one time.
+      if (!isAuthError(e)) throw e;
+      await logError("Publish auth rejected, trying a refresh", {
+        platform: opts.platform,
+        videoId: video.id,
+        message: e instanceof Error ? e.message : String(e),
+      });
+      try {
+        accessToken = await refreshAccountToken(account, opts.platform);
+        result = await upload(accessToken);
+      } catch (retryError) {
+        await markNeedsReconnect(account.id, retryError instanceof Error ? retryError.message : "Upload rejected after refresh");
+        throw retryError;
+      }
     }
+
     return await db.publishRecord.update({
       where: { id: record.id },
       data: { status: "PUBLISHED", remoteId: result.id, remoteUrl: result.url || null },

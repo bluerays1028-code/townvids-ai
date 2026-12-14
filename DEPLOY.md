@@ -56,6 +56,7 @@ They share one database and one storage folder.
 | `DATABASE_URL` | `file:/data/townvids.db` |
 | `STORAGE_DIR` | `/data/storage` |
 | `APP_SECRET` | A long random string. Run `openssl rand -base64 32`. |
+| `SECRET_KEY` | Optional key for stored OAuth tokens and API keys. Keep it the same. Falls back to `APP_SECRET`. If you change it, connected accounts must reconnect. |
 | `SITE_URL` | Your public URL, e.g. `https://townvids.up.railway.app` |
 | `OWNER_EMAIL` | `bluerays1028@gmail.com` |
 | `NODE_ENV` | `production` |
@@ -64,7 +65,7 @@ Optional keys (add later in the owner dashboard, not here): YouTube, TikTok, Ins
 
 ## Social apps: redirect URIs and variable names
 
-Use these exact callback URLs on the live site. The app builds them from the request origin.
+Use these exact callback URLs on the live site. The app builds them from `SITE_URL` (or `APP_URL`/`BASE_URL`), so a proxy host cannot change them. You can also pin one platform with `TIKTOK_REDIRECT_URI`, `YOUTUBE_REDIRECT_URI` or `INSTAGRAM_REDIRECT_URI`.
 
 | Platform | Redirect URI |
 | --- | --- |

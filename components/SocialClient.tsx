@@ -7,6 +7,7 @@ import { Youtube, Music2, Instagram, Link2, Unlink, Upload, CalendarClock, Exter
 type Platform = {
   platform: string; label: string; needs: string[]; docs: string; configured: boolean;
   connected: boolean; accountName: string | null; connectedAt: string | null; expiresAt: string | null;
+  status: string | null; needsReconnect: boolean;
 };
 type Video = { id: string; title: string; thumbPath: string | null; aspectRatio: string; filePath: string | null };
 type History = { id: string; platform: string; status: string; title: string; remoteUrl: string | null; error: string | null; createdAt: string; video: { title: string; thumbPath: string | null } };
@@ -42,6 +43,9 @@ export function SocialClient({ allowed, planName }: { allowed: boolean; planName
     const connected = params.get("connected");
     const err = params.get("error");
     if (connected) setMsg(`${connected} connected.`);
+    if (params.get("warn") === "no_refresh_token") {
+      setMsg("Connected, but no refresh token was returned. Connect again and allow offline access, or uploads will stop after one hour.");
+    }
     if (err) setMsg(decodeURIComponent(err));
   }, [load]);
 
@@ -104,8 +108,8 @@ export function SocialClient({ allowed, planName }: { allowed: boolean; planName
                   <Icon size={20} />
                   <h2 className="font-bold">{p.label}</h2>
                 </div>
-                <span className={`chip !text-[0.65rem] ${p.connected ? "!border-emerald-400/40 !bg-emerald-500/15 !text-emerald-200" : ""}`}>
-                  {p.connected ? "Connected" : "Not connected"}
+                <span className={`chip !text-[0.65rem] ${p.connected ? "!border-emerald-400/40 !bg-emerald-500/15 !text-emerald-200" : p.needsReconnect ? "!border-amber-400/40 !bg-amber-500/15 !text-amber-200" : ""}`}>
+                  {p.connected ? "Connected" : p.needsReconnect ? "Reconnect needed" : "Not connected"}
                 </span>
               </div>
               {p.connected ? (
@@ -113,6 +117,17 @@ export function SocialClient({ allowed, planName }: { allowed: boolean; planName
                   <p className="mt-2 text-sm text-white/70">{p.accountName}</p>
                   <p className="text-xs text-white/35">since {p.connectedAt ? new Date(p.connectedAt).toLocaleDateString() : "—"}</p>
                   <button onClick={() => disconnect(p.platform)} className="btn btn-danger mt-3 !py-1.5 !text-xs"><Unlink size={13} /> Disconnect</button>
+                </>
+              ) : p.needsReconnect && p.configured ? (
+                <>
+                  <p className="mt-2 flex items-start gap-1.5 text-xs text-amber-200">
+                    <AlertTriangle size={13} className="mt-0.5 shrink-0" /> Session expired — please reconnect your account.
+                  </p>
+                  {p.accountName && <p className="mt-1 truncate text-xs text-white/35">Last account: {p.accountName}</p>}
+                  <div className="mt-3 flex gap-2">
+                    <a href={`/api/social/${p.platform.toLowerCase()}`} className="btn btn-primary !py-1.5 !text-xs"><Link2 size={13} /> Reconnect</a>
+                    <button onClick={() => disconnect(p.platform)} className="btn btn-ghost !py-1.5 !text-xs"><Unlink size={13} /> Remove</button>
+                  </div>
                 </>
               ) : p.configured ? (
                 <a href={`/api/social/${p.platform.toLowerCase()}`} className="btn btn-primary mt-3 w-full !py-2 !text-sm"><Link2 size={14} /> Connect {p.label.split(" ")[0]}</a>

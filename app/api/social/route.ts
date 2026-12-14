@@ -19,6 +19,8 @@ export async function GET() {
         docs: PLATFORM_INFO[p].docs,
         configured: cfg.configured,
         connected: Boolean(acc && acc.status === "CONNECTED"),
+        status: acc?.status ?? null,
+        needsReconnect: Boolean(acc && acc.status !== "CONNECTED"),
         accountName: acc?.accountName ?? null,
         connectedAt: acc?.connectedAt ?? null,
         expiresAt: acc?.expiresAt ?? null,

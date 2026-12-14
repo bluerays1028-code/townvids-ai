@@ -27,31 +27,27 @@ export async function GET(req: Request, ctx: { params: Promise<{ platform: strin
 
   try {
     const tokens = await exchangeCode(platform, code, base);
+    if (!tokens.accessToken) throw new Error(`${platform} did not return an access token. Try again.`);
+    const existing = await db.socialAccount.findUnique({ where: { userId_platform: { userId, platform } } });
+    // Some platforms send the refresh token only on the first login. Keep the saved one then.
+    const refresh = tokens.refreshToken ? encryptSecret(tokens.refreshToken) : existing?.refreshToken ?? null;
+    const data = {
+      accountName: tokens.accountName,
+      accountId: tokens.accountId,
+      accessToken: encryptSecret(tokens.accessToken),
+      refreshToken: refresh,
+      expiresAt: tokens.expiresAt,
+      scope: tokens.scope,
+      status: "CONNECTED",
+    };
     await db.socialAccount.upsert({
       where: { userId_platform: { userId, platform } },
-      update: {
-        accountName: tokens.accountName,
-        accountId: tokens.accountId,
-        accessToken: encryptSecret(tokens.accessToken),
-        refreshToken: tokens.refreshToken ? encryptSecret(tokens.refreshToken) : null,
-        expiresAt: tokens.expiresAt,
-        scope: tokens.scope,
-        status: "CONNECTED",
-      },
-      create: {
-        userId,
-        platform,
-        accountName: tokens.accountName,
-        accountId: tokens.accountId,
-        accessToken: encryptSecret(tokens.accessToken),
-        refreshToken: tokens.refreshToken ? encryptSecret(tokens.refreshToken) : null,
-        expiresAt: tokens.expiresAt,
-        scope: tokens.scope,
-        status: "CONNECTED",
-      },
+      update: data,
+      create: { userId, platform, ...data },
     });
     store.delete("oauth_state");
-    return NextResponse.redirect(`${base}/social?connected=${platform}`);
+    const warn = platform === "YOUTUBE" && !refresh ? "&warn=no_refresh_token" : "";
+    return NextResponse.redirect(`${base}/social?connected=${platform}${warn}`);
   } catch (e) {
     await logError("OAuth callback failed", { platform, message: String(e) });
     return NextResponse.redirect(`${base}/social?error=${encodeURIComponent(e instanceof Error ? e.message : "Connection failed.")}`);

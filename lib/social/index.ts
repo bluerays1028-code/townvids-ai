@@ -159,15 +159,18 @@ export async function refreshToken(platform: Platform, refresh: string) {
     const body = new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, refresh_token: refresh, grant_type: "refresh_token" });
     const res = await fetch("https://oauth2.googleapis.com/token", { method: "POST", body });
     const d = await res.json();
-    if (!res.ok) throw new Error("YouTube token refresh failed");
-    return { accessToken: d.access_token as string, expiresAt: new Date(Date.now() + (d.expires_in ?? 3600) * 1000) };
+    if (!res.ok) throw new Error(`YouTube token refresh failed: ${d.error_description || d.error || res.status}`);
+    if (!d.access_token) throw new Error("YouTube token refresh failed: no access token returned");
+    return { accessToken: d.access_token as string, refreshToken: d.refresh_token as string | undefined, expiresAt: new Date(Date.now() + (d.expires_in ?? 3600) * 1000) };
   }
   if (platform === "TIKTOK") {
     const body = new URLSearchParams({ client_key: cfg.clientId, client_secret: cfg.clientSecret, grant_type: "refresh_token", refresh_token: refresh });
     const res = await fetch("https://open.tiktokapis.com/v2/oauth/token/", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
     const d = await res.json();
-    if (!res.ok || d.error) throw new Error("TikTok token refresh failed");
-    return { accessToken: d.access_token as string, expiresAt: new Date(Date.now() + (d.expires_in ?? 86400) * 1000) };
+    if (!res.ok || d.error) throw new Error(`TikTok token refresh failed: ${d.error_description || d.error || res.status}`);
+    if (!d.access_token) throw new Error("TikTok token refresh failed: no access token returned");
+    // TikTok returns a new refresh token on every refresh. Save it.
+    return { accessToken: d.access_token as string, refreshToken: d.refresh_token as string | undefined, expiresAt: new Date(Date.now() + (d.expires_in ?? 86400) * 1000) };
   }
   throw new Error("Instagram tokens are long lived. Reconnect if it expired.");
 }
@@ -186,6 +189,7 @@ export async function uploadYouTube(opts: {
   hashtags: string;
   thumbnail?: string | null;
 }) {
+  if (!opts.accessToken) throw new Error("YouTube needs a new login. Reconnect the account.");
   const meta = {
     snippet: {
       title: opts.title.slice(0, 95),
@@ -217,6 +221,7 @@ export async function uploadYouTube(opts: {
 }
 
 export async function uploadTikTok(opts: { accessToken: string; file: string; title: string; description: string; hashtags: string }) {
+  if (!opts.accessToken) throw new Error("TikTok needs a new login. Reconnect the account.");
   const buf = await fs.readFile(opts.file);
   const chunkSize = Math.min(buf.length, 10 * 1024 * 1024);
   const init = await fetch("https://open.tiktokapis.com/v2/post/publish/video/init/", {
@@ -252,6 +257,7 @@ export async function uploadTikTok(opts: { accessToken: string; file: string; ti
 }
 
 export async function uploadInstagram(opts: { accessToken: string; accountId: string; publicUrl: string; caption: string }) {
+  if (!opts.accessToken) throw new Error("Instagram needs a new login. Reconnect the account.");
   if (!/^https:\/\//.test(opts.publicUrl)) throw new Error("Instagram needs a public HTTPS video URL. Set the site URL in Owner settings.");
   const create = await fetch(`https://graph.facebook.com/v21.0/${opts.accountId}/media`, {
     method: "POST",
