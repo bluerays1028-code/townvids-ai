@@ -49,7 +49,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   const body = await req.json().catch(() => ({}));
   const data: Record<string, string> = {};
   if (typeof body.title === "string") data.title = body.title.slice(0, 120);
-  if (typeof body.prompt === "string" && body.prompt.length >= 8) data.prompt = body.prompt.slice(0, 1200);
+  if (typeof body.prompt === "string" && body.prompt.length >= 8) data.prompt = body.prompt;
   if (!Object.keys(data).length) return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
   await db.video.update({ where: { id }, data });
   invalidate(`videos:${user.id}:`);
@@ -82,7 +82,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       where: { id, status: v.status },
       data: {
         status: "QUEUED", progress: 0, stage: "Queued", error: null, filePath: null, thumbPath: null, subtitlePath: null,
-        prompt: action === "regenerate" && body.prompt ? String(body.prompt).slice(0, 1200) : v.prompt,
+        prompt: action === "regenerate" && body.prompt ? String(body.prompt) : v.prompt,
         completedAt: null, startedAt: null, heartbeatAt: null, createdAt: new Date(),
       },
     });

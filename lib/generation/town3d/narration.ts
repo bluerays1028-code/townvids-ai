@@ -126,6 +126,8 @@ export async function buildVoiceTimeline(opts: {
       try {
         await synthSpeech(job.text, job.file, job.voice.voice, job.voice.pitch, job.voice.rate);
       } catch (first) {
+        // synthSpeech already cycles backup voices. Try the narrator voice
+        // one more time with neutral pitch and rate as a last resort.
         try {
           await synthSpeech(job.text, job.file, narrator.voice, "+0Hz", "+0%");
         } catch (second) {

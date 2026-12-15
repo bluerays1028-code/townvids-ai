@@ -4,7 +4,7 @@ import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import os from "os";
-import { stripStageTags } from "./text";
+import { cleanSpeech } from "./text";
 
 const run = promisify(execFile);
 
@@ -51,18 +51,44 @@ export function characterVoice(id: string, look: string | undefined, narratorVoi
   return { ...base, voice: CHARACTER_VOICES[id] ?? base.voice };
 }
 
+/** Backup voices used when the selected voice fails or is rate-limited. */
+const FALLBACK_VOICES = [
+  "en-US-GuyNeural",
+  "en-US-AriaNeural",
+  "en-US-JennyNeural",
+  "en-US-AndrewNeural",
+  "en-US-BrianNeural",
+];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export async function synthSpeech(text: string, outFile: string, voice: string, pitch = "+0Hz", rate = "+0%") {
-  // Stage and scene tags must never be read aloud by the voice.
-  const clean = stripStageTags(text).slice(0, 500);
+  // Stage tags and markdown must never be read aloud by the voice.
+  const clean = cleanSpeech(text).slice(0, 500);
   if (!clean) throw new Error("No speech text left after removing stage tags");
-  await run(
-    "edge-tts",
-    ["--voice", voice, `--pitch=${pitch}`, `--rate=${rate}`, "--text", clean, "--write-media", outFile],
-    { timeout: 90000 }
-  );
-  const stat = await fs.stat(outFile);
-  if (!stat.size) throw new Error("TTS returned an empty file");
-  return outFile;
+  const voices = [voice, ...FALLBACK_VOICES].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  let lastError = "unknown TTS error";
+  for (let vi = 0; vi < voices.length; vi++) {
+    const candidate = voices[vi];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await run(
+          "edge-tts",
+          ["--voice", candidate, `--pitch=${pitch}`, `--rate=${rate}`, "--text", clean, "--write-media", outFile],
+          { timeout: 90000 },
+        );
+        const stat = await fs.stat(outFile);
+        if (stat.size > 0) return outFile;
+        lastError = "TTS returned an empty file";
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e);
+      }
+      await fs.unlink(outFile).catch(() => {});
+      // Short backoff helps when edge-tts is rate-limited.
+      await sleep(350 * (attempt + 1) + vi * 150);
+    }
+  }
+  throw new Error(`TTS failed after ${voices.length} voices: ${lastError}`);
 }
 
 export async function probeDuration(file: string): Promise<number> {

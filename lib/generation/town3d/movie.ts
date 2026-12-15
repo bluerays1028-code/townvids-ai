@@ -188,12 +188,15 @@ async function renderFrameInto(opts: {
   const { target: frame, direction: dir, p, clock } = opts;
   const W = frame.W;
   const H = frame.H;
-  const shots = dir.avatars(p, clock);
+  // Slow-motion emphasis: scale the animation clock by the shot's speed curve.
+  const shots = dir.avatars(p, clock * dir.speed(p));
   let cam = dir.camera(p, clock);
   const speakingShot = opts.speakerName
     ? shots.find((s) => s.name && s.name.toLowerCase() === opts.speakerName!.toLowerCase())
     : undefined;
   if (speakingShot) cam = aimCameraAt(cam, speakingShot.state.pos, 0.58 * Math.max(0, Math.min(1, opts.speakerFocus ?? 1)));
+  // Punch-in at every cut: a quick zoom that settles in the first second.
+  cam = { ...cam, fov: cam.fov * (1 - 0.09 * Math.exp(-p * 12)) };
   const exposure = dir.exposure(p);
   const sun = dir.flare > 0 ? raySun(cam, W, H) : null;
   const env = buildEnv(
@@ -294,7 +297,8 @@ function buildPlan(opts: { script: Script; cast: MovieCast[]; fps: number; timel
   const durations = opts.timeline?.durations?.length ? opts.timeline.durations : sceneDurations(script);
   const total = durations.reduce((a, b) => a + b, 0);
   const frames = Math.max(2, Math.round(total * opts.fps));
-  const DISSOLVE = Math.min(0.45, Math.min(...durations.filter(Boolean)) * 0.22);
+  // Fast viral edit: very short flash cut between beats, not a long dissolve.
+  const DISSOLVE = Math.min(0.14, Math.min(...durations.filter(Boolean)) * 0.1);
 
   const starts: number[] = [];
   let acc = 0;
@@ -530,7 +534,7 @@ async function renderFrameRange(p: {
         alpha = Math.min(fadeIn, fadeOut);
       } else {
         const scene = script.scenes[i];
-        if (scene?.caption && !(scene.lines && scene.lines.length)) {
+        if (scene?.caption) {
           text = scene.caption;
           alpha = Math.min(1, p01 * 6, (1 - p01) * 6);
         }

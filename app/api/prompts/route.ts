@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => ({}));
   const text = String(body.text || "").trim();
   if (text.length < 8) return NextResponse.json({ error: "Write a longer prompt first." }, { status: 400 });
-  const prompt = await db.savedPrompt.create({ data: { userId: user.id, text: text.slice(0, 1200), style: String(body.style || "comedy") } });
+  const prompt = await db.savedPrompt.create({ data: { userId: user.id, text, style: String(body.style || "comedy") } });
   return NextResponse.json({ ok: true, prompt });
 }
 

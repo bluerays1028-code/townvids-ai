@@ -191,6 +191,20 @@ export async function generateScript(opts: {
   model?: string;
   ideaOnly?: boolean;
 }): Promise<Script> {
+  if (opts.ideaOnly) {
+    // AFK mode asks for a fresh story concept, then renders that exact concept.
+    const ideas = opts.apiKey
+      ? await generateViralIdeas({
+          style: opts.style,
+          environment: opts.environment,
+          apiKey: opts.apiKey,
+          baseUrl: opts.baseUrl,
+          model: opts.model,
+          seed: Date.now(),
+        }).catch(() => viralIdeas(Date.now(), opts.style, opts.environment))
+      : viralIdeas(Date.now(), opts.style, opts.environment);
+    opts = { ...opts, prompt: ideas[0]?.prompt || opts.prompt };
+  }
   if (opts.style === "inthistown") {
     return generateInThisTown({
       prompt: opts.prompt,
@@ -219,7 +233,8 @@ async function generateWithLLM(opts: Parameters<typeof generateScript>[0]): Prom
   const cast = opts.cast.map((c) => `${c.name} (${c.trait})`).join(", ") || "Cody, Mia, Officer Dan";
   const sys = `You write short vertical videos about a blocky Roblox-style town. Return STRICT JSON only:
 {"title":"","logline":"","hook":"","hashtags":["#"],"description":"","scenes":[{"heading":"","location":"","environment":"${opts.environment}","timeOfDay":"day|sunset|night","camera":"wide|close|pan-left|pan-right|zoom","cast":["name"],"lines":[{"speaker":"","speakerId":"","text":"","emotion":""}]}]}
-Rules: write exactly ${sceneCount} scenes (one scene for every 5-8 seconds). Start each scene with one short Narrator line (speaker "Narrator", speakerId "narrator") that sets the scene. Then add spoken dialogue between the characters, 4-10 words per line, natural and punchy. Do not use stage directions or square-bracket tags. Use only these speakers: ${cast}, plus Narrator. Keep total spoken words under ${Math.round(opts.durationSec * 2.6)}. Make it original, dramatic and addictive.`;
+CRITICAL RULE: The user's VIDEO IDEA is the script. Follow it exactly. Use the exact events, dialogue, character names and ending from the idea. Do NOT invent a random plot, a new twist or unrelated characters. Only add small connective lines that help the scenes flow.
+Rules: write exactly ${sceneCount} scenes (one scene for every 5-8 seconds). Start each scene with one short Narrator line (speaker "Narrator", speakerId "narrator") taken from the idea. Then add spoken dialogue between the characters, 4-10 words per line, natural and punchy. Do not use stage directions, markdown or square-bracket tags. Use the idea's character names for speakers; map speakerId to cody, mia, officer, mayor, nana, bull, rich or npc when the name matches, otherwise use a lowercase id of the name. Keep total spoken words under ${Math.round(opts.durationSec * 2.6)}. Make it dramatic and addictive, but faithful to the idea.`;
   const base = opts.baseUrl || "https://api.openai.com/v1";
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
@@ -229,7 +244,7 @@ Rules: write exactly ${sceneCount} scenes (one scene for every 5-8 seconds). Sta
       temperature: 0.9,
       messages: [
         { role: "system", content: sys },
-        { role: "user", content: `Idea: ${opts.prompt}\nStyle: ${opts.style}\nTown: ${opts.environment}\nLength: ${opts.durationSec}s` },
+        { role: "user", content: `VIDEO IDEA (follow this exactly, do not invent a different story):\n${opts.prompt}\n\nStyle: ${opts.style}\nTown: ${opts.environment}\nLength: ${opts.durationSec}s` },
       ],
       response_format: { type: "json_object" },
     }),
@@ -331,23 +346,150 @@ function variants(base: string, r: () => number) {
   return [base, extra[1 + Math.floor(r() * 3)]];
 }
 
-export function viralIdeas(seed = Date.now()) {
+export type ViralIdea = { format: string; idea: string; prompt: string };
+
+/** Original "In This Town..." concepts for each style. Every one opens with the viral hook. */
+const IDEA_BANK: Record<string, { format: string; ideas: string[] }> = {
+  inthistown: {
+    format: "In This Town",
+    ideas: [
+      "In this town, the quiet kid everyone laughed at just bought the mansion on Oak Street. When the popular group shows up to his pool party, he opens the gate with one question: 'Remember the lunch line?'",
+      "In this town, Mia found a wallet with ten thousand dollars and hid it in her locker. The next morning the whole school was searching, and the wallet belonged to the girl who ruined her life.",
+      "In this town, I pretended to be poor so my rich friends would stop using me. Then my real chauffeur pulled up to the school gate in front of everyone.",
+    ],
+  },
+  comedy: {
+    format: "Funny",
+    ideas: [
+      "In this town, a kid tells one tiny lie to skip school and by lunch the whole town thinks he is a secret millionaire. Now the mayor wants a photo with him.",
+      "In this town, a chicken escapes from Nana Joy's yard and walks into the bank. The teller gives it a lollipop, and now the chicken is on the town's most wanted poster.",
+      "In this town, Cody buys a mystery box at the corner store for one dollar. It contains a whistle that makes every adult in town dance for ten seconds.",
+    ],
+  },
+  drama: {
+    format: "Family drama",
+    ideas: [
+      "In this town, a family sits down for dinner and the mother slides a bank letter to her daughter. The house was sold months ago, and nobody knows who signed it.",
+      "In this town, two sisters inherit one house. At the will reading, one sister brings a key and the other brings a new lock.",
+      "In this town, a father misses his son's birthday for a secret second job. The son follows him one night and sees why the birthday cake went cold.",
+    ],
+  },
+  richpoor: {
+    format: "Rich vs poor",
+    ideas: [
+      "In this town, a rich kid gets cut off at eighteen and forced to live on a bench. The first person who helps him is the kid he used to bully.",
+      "In this town, a broke girl finds a designer jacket in a charity bin. Inside the pocket is a winning lottery ticket with her late mother's name on it.",
+      "In this town, a millionaire hides as a school janitor to see who treats people kindly. Only one student passes the test, and she becomes his heir.",
+    ],
+  },
+  police: {
+    format: "Police story",
+    ideas: [
+      "In this town, a rookie cop pulls over a speeding car and finds the mayor in the back seat with a stolen painting.",
+      "In this town, Officer Dan arrests his own brother for a crime he did not commit. The real thief is sitting in the front row of the trial.",
+      "In this town, a wanted thief turns himself in with one condition: look inside the chief's desk drawer before the press arrives.",
+    ],
+  },
+  school: {
+    format: "School drama",
+    ideas: [
+      "In this town, the new girl at school sits at the forbidden lunch table and everyone waits for her to be expelled. By Friday she owns the table.",
+      "In this town, a quiet student aces the exam nobody could pass. The teacher accuses her of cheating, then finds out she wrote the textbook.",
+      "In this town, the school bully apologizes to the kid he tormented for years. The kid listens, then reads his secret out loud to the whole hallway.",
+    ],
+  },
+  mystery: {
+    format: "Mystery",
+    ideas: [
+      "In this town, everyone on Maple Street gets the same anonymous letter at midnight. It says only: 'One of you was never a neighbor.'",
+      "In this town, a girl finds a hidden room behind her bedroom wall. Inside are photos of her family from years before she was born.",
+      "In this town, a missing boy returns after five years with no memory. He knows the exact spot where the first clue is buried.",
+    ],
+  },
+  emotional: {
+    format: "Emotional",
+    ideas: [
+      "In this town, an old man eats alone at the same diner every night. A teenager asks why, and he shows her a photo of the boy who never came home.",
+      "In this town, a girl keeps writing letters to her best friend who moved away. One day the friend walks back into town carrying every letter.",
+      "In this town, a mom works nights to save for her son's dream. On graduation day he hands her a plane ticket with her name on it.",
+    ],
+  },
+  chaos: {
+    format: "Crazy town event",
+    ideas: [
+      "In this town, every phone rings at noon with the same message. By sunset, half the town has joined the cult of the golden gnome.",
+      "In this town, a pet chicken becomes mayor after winning a write-in campaign. The old mayor demands a recount in the middle of a storm.",
+      "In this town, gravity stops for ten seconds on Main Street. One kid records it, and the next morning everyone pretends it never happened.",
+    ],
+  },
+};
+
+/** Built-in fallback ideas: real story concepts, not placeholder text. */
+export function viralIdeas(seed = Date.now(), style = "inthistown", environment = "brookhaven"): ViralIdea[] {
   const r = rng(seed);
-  const formats = [
-    "Rich vs poor", "Family drama", "School drama", "Police story", "Funny NPC", "Unexpected twist", "Secret identity", "Emotional ending", "Crazy town event",
-  ];
-  const hooks: string[] = [];
-  Object.values(HOOKS).forEach((arr) => hooks.push(...arr));
-  const ideas = [];
+  const bank = IDEA_BANK[style] ?? IDEA_BANK.inthistown;
+  const town = environmentOf(environment).label;
+  const start = Math.floor(r() * bank.ideas.length) % bank.ideas.length;
+  const ideas: ViralIdea[] = [];
   for (let i = 0; i < 3; i++) {
-    const f = pick(formats, r);
-    const h = pick(hooks, r);
-    const town = pick(["Brookhaven-style suburb", "downtown blocks", "blocky high school", "town police station", "millionaire mansion", "sunset beach"], r);
+    const story = bank.ideas[(start + i) % bank.ideas.length];
     ideas.push({
-      format: f,
-      idea: `${f} in a ${town}: ${h}`,
-      prompt: `${f} story in a ${town}. ${h} Keep it original, with a strong twist and a clean ending.`,
+      format: bank.format,
+      idea: story,
+      prompt: `${story} (Setting: ${town}.)`,
     });
   }
   return ideas;
+}
+
+/** Asks the LLM for fresh, original viral ideas. Falls back to the built-in bank. */
+export async function generateViralIdeas(opts: {
+  style: string;
+  environment: string;
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+  seed?: number;
+}): Promise<ViralIdea[]> {
+  const fallback = () => viralIdeas(opts.seed ?? Date.now(), opts.style, opts.environment);
+  if (!opts.apiKey) return fallback();
+  const bank = IDEA_BANK[opts.style] ?? IDEA_BANK.inthistown;
+  const sys = `You create original viral Roblox "In This Town..." story ideas for TikTok and YouTube Shorts. Return STRICT JSON only:
+{"ideas":[{"format":"","idea":"","prompt":""}]}
+Rules:
+- Write exactly 3 new, different ideas. Never repeat an idea and never write placeholder text such as "give me one idea".
+- Every idea MUST open with the words "In this town".
+- Each idea needs relatable emotional stakes plus at least one of: betrayal, secret wealth, hidden identity, or a dramatic twist.
+- Use specific character names, places, concrete events and a clear ending. No generic filler.
+- Tailor the story to the selected video style (${bank.format}).
+- idea: 2-3 punchy sentences with the complete hook and twist.
+- prompt: the full story for the video AI. Keep the same names, events, dialogue and ending, and add a short note to follow it exactly.
+- No markdown, no square-bracket tags.`;
+  const base = opts.baseUrl || "https://api.openai.com/v1";
+  const res = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${opts.apiKey}` },
+    body: JSON.stringify({
+      model: opts.model || "gpt-4o-mini",
+      temperature: 0.95,
+      messages: [
+        { role: "system", content: sys },
+        { role: "user", content: `Give me 3 fresh viral ideas. Style: ${opts.style} (${bank.format}). Town: ${environmentOf(opts.environment).label}.` },
+      ],
+      response_format: { type: "json_object" },
+    }),
+  });
+  if (!res.ok) throw new Error(`LLM ${res.status}`);
+  const data = await res.json();
+  const parsed = JSON.parse(data.choices?.[0]?.message?.content ?? "{}");
+  const raw: Record<string, unknown>[] = Array.isArray(parsed.ideas) ? parsed.ideas : [];
+  const clean = raw
+    .map((item) => ({
+      format: bank.format,
+      idea: String(item.idea || "").trim(),
+      prompt: String(item.prompt || item.idea || "").trim(),
+    }))
+    .filter((item) => item.idea.length > 30 && /^in this town/i.test(item.idea));
+  if (!clean.length) return fallback();
+  return clean.slice(0, 3);
 }

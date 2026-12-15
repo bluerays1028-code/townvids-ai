@@ -82,7 +82,8 @@ async function buildCaptionUncached(text: string, W: number, H: number): Promise
   const lineH = Math.round(size * 1.32);
   const lines = wrapCaption(clean, Math.round(W / (size * 0.58)), 2);
   const bandH = Math.max(lineH * 3, Math.round(H * 0.2));
-  const y0 = Math.round(H * 0.72);
+  // Centered white hook caption for viral vertical edits.
+  const y0 = Math.round(H * 0.43 - bandH / 2);
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${bandH}"><defs><filter id="sh" x="-20%" y="-40%" width="140%" height="200%"><feGaussianBlur stdDeviation="${Math.round(size * 0.14)}"/></filter></defs>`;
   const totalH = lines.length * lineH;
   const startY = bandH / 2 - totalH / 2 + lineH * 0.78;

@@ -263,13 +263,12 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
             className="textarea min-h-[110px] text-[1rem]"
             placeholder="Mia and I grew up on the same street. In high school she found the rich kids. Now I watch them walk away in the rain..."
             value={prompt}
-            maxLength={1200}
             onChange={(e) => setPrompt(e.target.value)}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button onClick={viralIdea} className="btn btn-ghost !py-2 !text-xs"><Wand2 size={14} /> Generate Viral Idea</button>
             <button onClick={savePrompt} className="btn btn-ghost !py-2 !text-xs"><Bookmark size={14} /> Save prompt</button>
-            <span className="text-xs text-white/35">{prompt.length}/1200</span>
+            <span className="text-xs text-white/35">{prompt.length.toLocaleString()} characters · Unlimited</span>
           </div>
 
           {saved.length > 0 && (
