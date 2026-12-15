@@ -81,7 +81,7 @@ export async function buildAuthUrl(platform: Platform, state: string, baseUrl: s
     client_id: cfg.clientId,
     redirect_uri: uri,
     response_type: "code",
-    scope: PLATFORM_INFO.INSTAGRAM.scopes.join(","),
+    config_id: "1905149507606406",
     state,
   });
   return `https://www.facebook.com/v21.0/dialog/oauth?${p}`;
