@@ -51,11 +51,28 @@ export function wrapCaption(text: string, maxChars = 26, maxLines = 2): string[]
 
 export type CaptionOverlay = { data: Buffer; width: number; height: number; y: number };
 
+const captionCache = new Map<string, Promise<CaptionOverlay | null>>();
+const CAPTION_CACHE_MAX = 48;
+
 /**
  * Rasterizes one caption into an RGBA strip that is blended onto the frame.
  * White Inter with a soft drop shadow, lower third, centred.
+ * Results are cached, so the same caption text is built only once.
  */
-export async function buildCaption(text: string, W: number, H: number): Promise<CaptionOverlay | null> {
+export function buildCaption(text: string, W: number, H: number): Promise<CaptionOverlay | null> {
+  const key = `${W}x${H}|${text}`;
+  const hit = captionCache.get(key);
+  if (hit) return hit;
+  const job = buildCaptionUncached(text, W, H);
+  if (captionCache.size >= CAPTION_CACHE_MAX) {
+    const first = captionCache.keys().next().value;
+    if (first !== undefined) captionCache.delete(first);
+  }
+  captionCache.set(key, job);
+  return job;
+}
+
+async function buildCaptionUncached(text: string, W: number, H: number): Promise<CaptionOverlay | null> {
   const f = loadFont();
   const clean = text.replace(/\s+/g, " ").trim();
   if (!f || !clean) return null;

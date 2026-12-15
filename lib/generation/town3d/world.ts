@@ -249,6 +249,27 @@ function beach(p: Palette): Mesh {
   return out;
 }
 
+/** Shared town cache: the same street layout is reused across scenes and videos. */
+const townCache = new Map<string, Town>();
+const TOWN_CACHE_MAX = 16;
+
+export function buildTownCached(opts: { variant: TownVariant; night: boolean; seed: number; rain?: boolean }): Town {
+  const key = `${opts.variant}|${opts.night ? 1 : 0}|${opts.rain ? 1 : 0}|${opts.seed}`;
+  const hit = townCache.get(key);
+  if (hit) {
+    townCache.delete(key);
+    townCache.set(key, hit);
+    return hit;
+  }
+  const town = buildTown(opts);
+  if (townCache.size >= TOWN_CACHE_MAX) {
+    const first = townCache.keys().next().value;
+    if (first !== undefined) townCache.delete(first);
+  }
+  townCache.set(key, town);
+  return town;
+}
+
 export function buildTown(opts: { variant: TownVariant; night: boolean; seed: number; rain?: boolean }): Town {
   const p: Palette = opts.night ? NIGHT : DAY;
   const rnd = mulberry32(opts.seed || 7);

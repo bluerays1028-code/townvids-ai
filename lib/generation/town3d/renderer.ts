@@ -118,6 +118,11 @@ function shadeTri(t: Tri, env: EnvLight): { c: RGB; alpha: number } {
 }
 
 /** Draw the scene. Triangles are clipped against the near plane in view space. */
+
+// Lit colour cache: a static mesh (the town) keeps the same shading while the
+// light stays the same, so the per-triangle lighting math runs only once.
+const shadeCache = new WeakMap<Tri[], { key: string; colors: Float32Array }>();
+
 export function drawTris(frame: Frame, cam: Camera, tris: Tri[], env: EnvLight, transparent = false) {
   const { W, H, rgb, depth } = frame;
   const view = lookAt(cam.eye, cam.target, cam.up ?? [0, 1, 0]);
@@ -143,7 +148,16 @@ export function drawTris(frame: Frame, cam: Camera, tris: Tri[], env: EnvLight, 
   const clipY: number[] = [];
   const clipZ: number[] = [];
 
-  for (const raw of tris) {
+  const shadeKey = `${env.sunDir.join()}|${env.sunColor.join()}|${env.ambient.join()}|${env.bounce.join()}`;
+  let shade = shadeCache.get(tris);
+  if (!shade || shade.key !== shadeKey || shade.colors.length !== tris.length * 3) {
+    shade = { key: shadeKey, colors: new Float32Array(tris.length * 3).fill(NaN) };
+    shadeCache.set(tris, shade);
+  }
+  const shadeColors = shade.colors;
+
+  for (let ti = 0; ti < tris.length; ti++) {
+    const raw = tris[ti];
     if ((raw.alpha ?? 1) >= 0.999 && transparent) continue;
     if ((raw.alpha ?? 1) < 0.999 && !transparent) continue;
     if (!transparent) {
@@ -214,7 +228,16 @@ export function drawTris(frame: Frame, cam: Camera, tris: Tri[], env: EnvLight, 
     }
     for (let i = 0; i < count; i++) projectVert(i);
 
-    const { c } = shadeTri(raw, env);
+    const sIdx = ti * 3;
+    let cr = shadeColors[sIdx];
+    let cg = shadeColors[sIdx + 1];
+    let cb = shadeColors[sIdx + 2];
+    if (Number.isNaN(cr)) {
+      const { c } = shadeTri(raw, env);
+      cr = c[0]; cg = c[1]; cb = c[2];
+      shadeColors[sIdx] = cr; shadeColors[sIdx + 1] = cg; shadeColors[sIdx + 2] = cb;
+    }
+    const c = [cr, cg, cb];
     const baseAlpha = raw.alpha ?? 1;
     const extraTri = count === 4;
 
@@ -300,21 +323,27 @@ export function addGlowAt(frame: Frame, cx: number, cy: number, radius: number, 
   const maxX = Math.min(W - 1, Math.ceil(cx + r * 2.4));
   const minY = Math.max(0, Math.floor(cy - r * 2.4));
   const maxY = Math.min(H - 1, Math.ceil(cy + r * 2.4));
+  const invR = 1 / r;
   for (let y = minY; y <= maxY; y++) {
+    const dy = (y - cy) * invR;
+    const dy2 = dy * dy;
     for (let x = minX; x <= maxX; x++) {
-      const dx = (x - cx) / r;
-      const dy = (y - cy) / r;
-      const d2 = dx * dx + dy * dy;
+      const dx = (x - cx) * invR;
+      const d2 = dx * dx + dy2;
       if (d2 > 6) continue;
-      const a = Math.exp(-d2 * 1.9) * strength;
+      const a = GLOW_LUT[(d2 * 256) | 0] * strength;
       if (a < 0.003) continue;
       const o = (y * W + x) * 3;
-      rgb[o] = clamp(rgb[o] + col[0] * a, 0, 255);
-      rgb[o + 1] = clamp(rgb[o + 1] + col[1] * a, 0, 255);
-      rgb[o + 2] = clamp(rgb[o + 2] + col[2] * a, 0, 255);
+      rgb[o] = rgb[o] + col[0] * a;
+      rgb[o + 1] = rgb[o + 1] + col[1] * a;
+      rgb[o + 2] = rgb[o + 2] + col[2] * a;
     }
   }
 }
+
+/** Falloff table for the glow sprites: exp(-d2 * 1.9), d2 in steps of 1/256 up to 6. */
+const GLOW_LUT = new Float32Array(6 * 256 + 2);
+for (let i = 0; i < GLOW_LUT.length; i++) GLOW_LUT[i] = Math.exp(-(i / 256) * 1.9);
 
 /**
  * Rain: particles are seeded once and fall in a box around the camera.

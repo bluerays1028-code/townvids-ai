@@ -1,6 +1,7 @@
 import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
+import fsSync from "fs";
 import path from "path";
 import os from "os";
 
@@ -87,6 +88,34 @@ export function ffmpegPath(): string {
   } catch {
     return "ffmpeg";
   }
+}
+
+let codecCache: string[] | null | undefined;
+
+/**
+ * H.264 encoder settings. Uses NVENC when an NVIDIA GPU is present and this
+ * ffmpeg build has it. Otherwise uses the CPU encoder with veryfast.
+ * Set FFMPEG_HWACCEL=0 to force the CPU encoder.
+ */
+export async function videoCodecArgs(threads?: number): Promise<string[]> {
+  if (codecCache === undefined) {
+    codecCache = null;
+    if (process.env.FFMPEG_HWACCEL !== "0") {
+      try {
+        const hasGpu = fsSync.existsSync("/dev/nvidia0");
+        if (hasGpu) {
+          const { stdout } = await run(ffmpegPath(), ["-hide_banner", "-encoders"]);
+          if (/h264_nvenc/.test(stdout)) {
+            codecCache = ["-c:v", "h264_nvenc", "-preset", "p2", "-tune", "hq", "-rc", "vbr", "-cq", "20", "-b:v", "0"];
+          }
+        }
+      } catch {
+        codecCache = null;
+      }
+    }
+  }
+  if (codecCache) return [...codecCache];
+  return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", ...(threads ? ["-threads", String(threads)] : [])];
 }
 
 export async function ffmpeg(args: string[], timeout = 240000) {

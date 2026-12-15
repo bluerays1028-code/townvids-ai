@@ -1,12 +1,19 @@
 /**
  * The "In This Town" renderer: builds the timeline, rasterizes every frame
  * at the requested size and fps, mixes the soundtrack and writes the MP4.
+ *
+ * Frame ranges are rendered as parallel chunk jobs (child processes) when the
+ * machine has more than one CPU. Each chunk is encoded to its own MP4, then
+ * the chunks are stitched and mixed with the soundtrack during the final step.
+ * The soundtrack and captions are built while the scene chunks render.
+ * If the chunk jobs cannot start, the same frames render in this process.
  */
-import { spawn } from "child_process";
+import { fork, spawn, type ChildProcess } from "child_process";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
 import sharp from "sharp";
-import { ffmpegPath } from "../media";
+import { ffmpeg, ffmpegPath, videoCodecArgs } from "../media";
 import type { Script } from "../story";
 import { buildAvatar, type RoleId } from "./avatar";
 import { directScene, type BeatDirection, type CharacterSeed } from "./cinema";
@@ -25,7 +32,7 @@ import {
   type Frame,
   type Grade,
 } from "./renderer";
-import { buildTown, lampPools, wetStreaks, type Town, type TownVariant } from "./world";
+import { buildTown, buildTownCached, lampPools, wetStreaks, type Town, type TownVariant } from "./world";
 import { buildCaption, blendCaption, type CaptionOverlay } from "./captions";
 import { buildSoundtrack } from "./soundtrack";
 
@@ -51,6 +58,21 @@ export type TownMovieResult = {
   fps: number;
   scenes: number;
   engine: string;
+};
+
+/** One parallel chunk job, written to a temp file and read by render-worker.ts. */
+export type TownChunkJob = {
+  outFile: string;
+  width: number;
+  height: number;
+  fps: number;
+  script: Script;
+  cast: MovieCast[];
+  captions: boolean;
+  startFrame: number;
+  endFrame: number;
+  thumbFile?: string;
+  thumbFrame?: number;
 };
 
 const DAY: typeof PALETTE.sunset = {
@@ -211,16 +233,23 @@ async function renderFrameInto(opts: {
   });
 }
 
-export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovieResult> {
-  const W = opts.width;
-  const H = opts.height;
-  const fps = opts.fps ?? 60;
+type Plan = {
+  cast: MovieCast[];
+  durations: number[];
+  total: number;
+  frames: number;
+  starts: number[];
+  dissolve: number;
+  dirs: BeatDirection[];
+  audioOptions: { durationSec: number; cuts: number[]; rain: number; seed: number };
+};
+
+function buildPlan(opts: { script: Script; cast: MovieCast[]; fps: number }): Plan {
   const script = opts.script;
   const cast = buildHeroes(opts.cast);
   const durations = sceneDurations(script);
   const total = durations.reduce((a, b) => a + b, 0);
-  const frames = Math.max(2, Math.round(total * fps));
-  const report = async (stage: string, percent: number) => opts.progress?.(stage, percent);
+  const frames = Math.max(2, Math.round(total * opts.fps));
   const DISSOLVE = Math.min(0.45, Math.min(...durations.filter(Boolean)) * 0.22);
 
   const starts: number[] = [];
@@ -230,7 +259,6 @@ export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovie
     acc += d;
   }
 
-  const townCache = new Map<string, Town>();
   const dirs = script.scenes.map((scene, i) => {
     const seeds = cast.map((c, j) => ({ spec: { ...c.spec, skin: 0.18 + j * 0.2 }, name: c.name }));
     return directScene({
@@ -245,36 +273,179 @@ export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovie
     });
   });
 
+  return {
+    cast,
+    durations,
+    total,
+    frames,
+    starts,
+    dissolve: DISSOLVE,
+    dirs,
+    audioOptions: {
+      durationSec: total,
+      cuts: starts.slice(1),
+      rain: dirs.some((d) => d.rain > 0.5) ? 1 : 0.45,
+      seed: 31 + script.scenes.length,
+    },
+  };
+}
+
+/** Scene index for a global frame number, used for the progress stage text. */
+function sceneAtFrame(plan: Plan, fps: number, frame: number): number {
+  const t = frame / fps;
+  let i = plan.starts.length - 1;
+  for (let s = 0; s < plan.starts.length; s++) {
+    if (t >= plan.starts[s]) i = s;
+  }
+  return i;
+}
+
+/**
+ * Renders frames [start, end) of the timeline, including dissolves and hook
+ * captions. Shared town meshes are cached across scenes in this process.
+ */
+async function renderFrameRange(p: {
+  plan: Plan;
+  W: number;
+  H: number;
+  fps: number;
+  script: Script;
+  captionsOn: boolean;
+  start: number;
+  end: number;
+  thumbFile?: string;
+  thumbFrame?: number;
+  write: (buf: Buffer) => Promise<void>;
+  onProgress?: (done: number, total: number) => Promise<void> | void;
+}): Promise<string | null> {
+  const { plan, W, H, fps, script, captionsOn } = p;
+  const { dirs, starts, durations, total, dissolve: DISSOLVE } = plan;
+
+  const townCache = new Map<string, Town>();
   const townFor = (dir: BeatDirection, i: number) => {
     const key = `${dir.variant}|${dir.night ? 1 : 0}|${dir.rain > 0.4 ? 1 : 0}|${i}`;
     let town = townCache.get(key);
     if (!town) {
-      town = buildTown({ variant: dir.variant, night: dir.night, seed: 101 + i * 37, rain: dir.rain > 0.4 });
+      town = buildTownCached({ variant: dir.variant, night: dir.night, seed: 101 + i * 37, rain: dir.rain > 0.4 });
       townCache.set(key, town);
     }
     return town;
   };
 
-  // captions
+  // captions: built in parallel, before the frames that need them
   const captionCache = new Map<string, CaptionOverlay | null>();
-  if (opts.captions) {
-    for (const scene of script.scenes) {
-      const text = (scene.caption || "").trim();
-      if (!text) continue;
-      captionCache.set(text, await buildCaption(text, W, H));
-    }
+  if (captionsOn) {
+    const texts = [...new Set(script.scenes.map((s) => (s.caption || "").trim()).filter(Boolean))];
+    await Promise.all(
+      texts.map(async (text) => {
+        captionCache.set(text, await buildCaption(text, W, H));
+      }),
+    );
   }
 
-  const audio = buildSoundtrack({
-    durationSec: total,
-    cuts: starts.slice(1),
-    rain: dirs.some((d) => d.rain > 0.5) ? 1 : 0.45,
-    seed: 31 + script.scenes.length,
-  });
-  const tmpAudio = `${opts.outFile}.audio.wav`;
-  await fs.mkdir(path.dirname(opts.outFile), { recursive: true });
-  await fs.writeFile(tmpAudio, audio);
+  const frameA = makeFrame(W, H);
+  const frameB = makeFrame(W, H);
+  let thumb: string | null = null;
+  const reportEvery = Math.max(1, Math.round(fps / 2));
+  const rangeFrames = Math.max(1, p.end - p.start);
 
+  for (let f = p.start; f < p.end; f++) {
+    const t = f / fps;
+    let i = starts.length - 1;
+    for (let s = 0; s < starts.length; s++) {
+      if (t >= starts[s]) i = s;
+    }
+    const dir = dirs[i];
+    const dur = durations[i];
+    const p01 = Math.min(1, Math.max(0, (t - starts[i]) / dur));
+    const fade = Math.min(1, t / 0.45, Math.max(0, (total - t) / 0.7));
+    const town = townFor(dir, i);
+    await renderFrameInto({
+      target: frameA,
+      direction: dir,
+      p: p01,
+      clock: t,
+      town,
+      cast: plan.cast,
+      captionsOn,
+      fade,
+      W,
+      H,
+    });
+
+    let frame = frameA;
+    if (i + 1 < dirs.length && p01 > 1 - DISSOLVE / dur) {
+      const next = dirs[i + 1];
+      const pNext = Math.min(1, Math.max(0, (t - starts[i + 1] + DISSOLVE) / durations[i + 1]));
+      await renderFrameInto({
+        target: frameB,
+        direction: next,
+        p: pNext,
+        clock: t,
+        town: townFor(next, i + 1),
+        cast: plan.cast,
+        captionsOn,
+        fade,
+        W,
+        H,
+      });
+      const w = Math.min(1, Math.max(0, (p01 - (1 - DISSOLVE / dur)) / (DISSOLVE / dur)));
+      blendFrames(frameA, frameB, w * w * (3 - 2 * w));
+      frame = frameA;
+    }
+
+    if (captionsOn && script.scenes[i]?.caption) {
+      const cap = captionCache.get(script.scenes[i].caption!.trim());
+      if (cap) {
+        const inA = Math.min(1, p01 * 6);
+        const outA = Math.min(1, (1 - p01) * 6);
+        blendCaption(frame.rgb, W, H, cap, Math.min(inA, outA));
+      }
+    }
+
+    if (p.thumbFile && !thumb && p.thumbFrame !== undefined && f >= p.thumbFrame) {
+      const copy = Buffer.from(frame.rgb);
+      const thumbFile = p.thumbFile;
+      await sharp(copy, { raw: { width: W, height: H, channels: 3 } })
+        .resize({ width: 640 })
+        .jpeg({ quality: 86 })
+        .toFile(thumbFile)
+        .then(() => {
+          thumb = thumbFile;
+        })
+        .catch(() => undefined);
+    }
+
+    const buf = Buffer.from(frame.rgb.buffer, frame.rgb.byteOffset, frame.rgb.length);
+    await p.write(buf);
+
+    const done = f - p.start + 1;
+    if (done % reportEvery === 0 || done === rangeFrames) {
+      await p.onProgress?.(done, rangeFrames);
+    }
+  }
+  return thumb;
+}
+
+function pipeWriter(proc: ChildProcess) {
+  return async (buf: Buffer) => {
+    if (!proc.stdin?.write(buf)) {
+      await new Promise<void>((resolve) => proc.stdin?.once("drain", () => resolve()));
+    }
+  };
+}
+
+/** Render a frame range as its own MP4 chunk (video only). Runs in a child process. */
+export async function renderTownChunk(
+  job: TownChunkJob,
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ file: string; thumb: string | null; frames: number }> {
+  const W = job.width;
+  const H = job.height;
+  const fps = job.fps;
+  const plan = buildPlan({ script: job.script, cast: job.cast, fps });
+  await fs.mkdir(path.dirname(job.outFile), { recursive: true });
+  const codec = await videoCodecArgs(1);
   const args = [
     "-y",
     "-f", "rawvideo",
@@ -282,17 +453,9 @@ export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovie
     "-s", `${W}x${H}`,
     "-r", String(fps),
     "-i", "pipe:0",
-    "-i", tmpAudio,
-    "-c:v", "libx264",
-    "-preset", "veryfast",
-    "-crf", "20",
-    "-pix_fmt", "yuv420p",
-    "-threads", "2",
-    "-c:a", "aac",
-    "-b:a", "160k",
-    "-shortest",
-    "-movflags", "+faststart",
-    opts.outFile,
+    ...codec,
+    "-an",
+    job.outFile,
   ];
   const proc = spawn(ffmpegPath(), args, { stdio: ["pipe", "ignore", "pipe"] });
   let stderr = "";
@@ -305,88 +468,120 @@ export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovie
     proc.on("close", (code) => resolve(code ?? 1));
   });
 
-  const frameA = makeFrame(W, H);
-  const frameB = makeFrame(W, H);
-  let thumb: string | null = null;
-  let writeTotal = 0;
+  const start = Math.max(0, Math.min(plan.frames, job.startFrame));
+  const end = Math.max(start, Math.min(plan.frames, job.endFrame));
+  const __t0 = Date.now();
+  if (process.env.TOWN_RENDER_TIMING) console.error(`[chunk ${start}-${end}] begin ${new Date(__t0).toISOString()}`);
+  const thumb = await renderFrameRange({
+    plan,
+    W,
+    H,
+    fps,
+    script: job.script,
+    captionsOn: job.captions,
+    start,
+    end,
+    thumbFile: job.thumbFile,
+    thumbFrame: job.thumbFrame,
+    write: pipeWriter(proc),
+    onProgress: (d, t) => onProgress?.(d, t),
+  });
 
-  for (let f = 0; f < frames; f++) {
-    const t = f / fps;
-    let i = starts.length - 1;
-    for (let s = 0; s < starts.length; s++) {
-      if (t >= starts[s]) i = s;
-    }
-    const dir = dirs[i];
-    const dur = durations[i];
-    const p = Math.min(1, Math.max(0, (t - starts[i]) / dur));
-    const fade = Math.min(1, t / 0.45, Math.max(0, (total - t) / 0.7));
-    const town = townFor(dir, i);
-    await renderFrameInto({
-      target: frameA,
-      direction: dir,
-      p,
-      clock: t,
-      town,
-      cast,
-      captionsOn: Boolean(opts.captions),
-      fade,
+  await new Promise<void>((resolve) => proc.stdin?.end(() => resolve()));
+  const code = await done;
+  if (process.env.TOWN_RENDER_TIMING) console.error(`[chunk ${start}-${end}] rendered ${Date.now() - __t0}ms`);
+  if (code !== 0) {
+    const tail = stderr.split("\n").slice(-6).join("\n");
+    throw new Error(`Video encoder failed: ${tail || code}`);
+  }
+  const stat = await fs.stat(job.outFile);
+  if (!stat.size) throw new Error("Rendered chunk is empty");
+  return { file: job.outFile, thumb, frames: end - start };
+}
+
+/** ffmpeg path helper, kept local so the worker imports one module. */
+function awaitPath() {
+  return ffmpegPath();
+}
+
+export function townRenderJobs(frameCount: number): number {
+  const envJobs = parseInt(process.env.TOWN_RENDER_JOBS || "", 10);
+  const cpus = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+  const wanted = Number.isFinite(envJobs) && envJobs > 0 ? envJobs : Math.max(1, cpus);
+  // Each chunk needs enough frames to cover its own encoder start-up.
+  const byFrames = Math.max(1, Math.floor(frameCount / 40));
+  return Math.max(1, Math.min(8, wanted, byFrames));
+}
+
+async function renderSingle(
+  opts: TownMovieOptions,
+  plan: Plan,
+  report: (stage: string, percent: number) => Promise<void>,
+): Promise<TownMovieResult> {
+  const W = opts.width;
+  const H = opts.height;
+  const fps = opts.fps ?? 60;
+  const thumbFrame = Math.round(fps * 1.2);
+
+  await fs.mkdir(path.dirname(opts.outFile), { recursive: true });
+  // Soundtrack is written first; it is short compared with the frame render.
+  const audio = buildSoundtrack(plan.audioOptions);
+  const tmpAudio = `${opts.outFile}.audio.wav`;
+  await fs.writeFile(tmpAudio, audio);
+
+  const codec = await videoCodecArgs();
+  const args = [
+    "-y",
+    "-f", "rawvideo",
+    "-pix_fmt", "rgb24",
+    "-s", `${W}x${H}`,
+    "-r", String(fps),
+    "-i", "pipe:0",
+    "-i", tmpAudio,
+    ...codec,
+    "-c:a", "aac",
+    "-b:a", "160k",
+    "-shortest",
+    "-movflags", "+faststart",
+    opts.outFile,
+  ];
+  const proc = spawn(awaitPath(), args, { stdio: ["pipe", "ignore", "pipe"] });
+  let stderr = "";
+  proc.stderr?.on("data", (d) => {
+    stderr += String(d);
+    if (stderr.length > 8000) stderr = stderr.slice(-4000);
+  });
+  const done = new Promise<number>((resolve, reject) => {
+    proc.on("error", reject);
+    proc.on("close", (code) => resolve(code ?? 1));
+  });
+
+  let thumb: string | null = null;
+  try {
+    thumb = await renderFrameRange({
+      plan,
       W,
       H,
+      fps,
+      script: opts.script,
+      captionsOn: Boolean(opts.captions),
+      start: 0,
+      end: plan.frames,
+      thumbFile: opts.thumbFile,
+      thumbFrame,
+      write: pipeWriter(proc),
+      onProgress: async (doneFrames) => {
+        const sceneIdx = sceneAtFrame(plan, fps, doneFrames);
+        await report(
+          `Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`,
+          15 + Math.round((75 * doneFrames) / plan.frames),
+        );
+      },
     });
-
-    let frame = frameA;
-    if (i + 1 < dirs.length && p > 1 - DISSOLVE / dur) {
-      const next = dirs[i + 1];
-      const pNext = Math.min(1, Math.max(0, (t - starts[i + 1] + DISSOLVE) / durations[i + 1]));
-      await renderFrameInto({
-        target: frameB,
-        direction: next,
-        p: pNext,
-        clock: t,
-        town: townFor(next, i + 1),
-        cast,
-        captionsOn: Boolean(opts.captions),
-        fade,
-        W,
-        H,
-      });
-      const w = Math.min(1, Math.max(0, (p - (1 - DISSOLVE / dur)) / (DISSOLVE / dur)));
-      blendFrames(frameA, frameB, w * w * (3 - 2 * w));
-      frame = frameA;
-    }
-
-    if (opts.captions && script.scenes[i]?.caption) {
-      const cap = captionCache.get(script.scenes[i].caption!.trim());
-      if (cap) {
-        const inA = Math.min(1, p * 6);
-        const outA = Math.min(1, (1 - p) * 6);
-        blendCaption(frame.rgb, W, H, cap, Math.min(inA, outA));
-      }
-    }
-
-    if (!thumb && f >= Math.round(fps * 1.2)) {
-      const copy = Buffer.from(frame.rgb);
-      const thumbFile = opts.thumbFile;
-      if (thumbFile) {
-        await sharp(copy, { raw: { width: W, height: H, channels: 3 } })
-          .resize({ width: 640 })
-          .jpeg({ quality: 86 })
-          .toFile(thumbFile)
-          .then(() => {
-            thumb = thumbFile;
-          })
-          .catch(() => undefined);
-      }
-    }
-
-    const buf = Buffer.from(frame.rgb.buffer, frame.rgb.byteOffset, frame.rgb.length);
-    if (!proc.stdin?.write(buf)) {
-      await new Promise<void>((resolve) => proc.stdin?.once("drain", () => resolve()));
-    }
-    writeTotal += buf.length;
-    if (f % Math.max(1, Math.round(fps / 2)) === 0) {
-      await report(`Rendering 3D scene ${i + 1}/${dirs.length}`, 15 + Math.round((75 * f) / frames));
-    }
+  } catch (e) {
+    proc.kill();
+    await fs.unlink(tmpAudio).catch(() => undefined);
+    throw e;
   }
 
   await new Promise<void>((resolve) => proc.stdin?.end(() => resolve()));
@@ -398,18 +593,212 @@ export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovie
   }
   const stat = await fs.stat(opts.outFile);
   if (!stat.size) throw new Error("Rendered file is empty");
-  void writeTotal;
 
   return {
     filePath: opts.outFile,
     thumbPath: thumb,
-    durationSec: total,
-    frames,
+    durationSec: plan.total,
+    frames: plan.frames,
     fps,
-    scenes: dirs.length,
+    scenes: plan.dirs.length,
     engine: "builtin-town3d-v2",
   };
 }
 
+async function renderParallel(
+  opts: TownMovieOptions,
+  plan: Plan,
+  jobs: number,
+  report: (stage: string, percent: number) => Promise<void>,
+): Promise<TownMovieResult> {
+  const W = opts.width;
+  const H = opts.height;
+  const fps = opts.fps ?? 60;
+  const outDir = path.dirname(opts.outFile);
+  await fs.mkdir(outDir, { recursive: true });
+  const workDir = await fs.mkdtemp(path.join(outDir, ".townchunks-"));
+  const tmpAudio = path.join(workDir, "audio.wav");
+  const thumbFrame = Math.round(fps * 1.2);
+
+  const ranges: { start: number; end: number }[] = [];
+  const base = Math.floor(plan.frames / jobs);
+  const extra = plan.frames % jobs;
+  let cursor = 0;
+  for (let i = 0; i < jobs; i++) {
+    const len = base + (i < extra ? 1 : 0);
+    ranges.push({ start: cursor, end: cursor + len });
+    cursor += len;
+  }
+
+  const __p0 = Date.now();
+  const children: ChildProcess[] = [];
+  const cleanup = async () => {
+    for (const c of children) {
+      if (c.exitCode === null && !c.killed) {
+        try {
+          c.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  };
+
+  try {
+    // Soundtrack and captions are prepared here while the chunks render.
+    const audioPromise = new Promise<void>((resolve, reject) => {
+      setImmediate(async () => {
+        try {
+          const audio = buildSoundtrack(plan.audioOptions);
+          await fs.writeFile(tmpAudio, audio);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+    const captionPromise = opts.captions
+      ? Promise.all(
+          [...new Set(opts.script.scenes.map((s) => (s.caption || "").trim()).filter(Boolean))].map((text) =>
+            buildCaption(text, W, H),
+          ),
+        )
+      : Promise.resolve();
+
+    const workerScript = path.join(process.cwd(), "scripts", "render-worker.ts");
+    const chunkDone = new Array<number>(jobs).fill(0);
+    const chunkTotal = ranges.map((r) => r.end - r.start);
+    let lastReport = 0;
+    let maxDone = 0;
+
+    const chunkFiles = ranges.map((r, idx) => path.join(workDir, `chunk-${String(idx).padStart(2, "0")}.mp4`));
+    const childDone = ranges.map(async (range, idx) => {
+      const job: TownChunkJob = {
+        outFile: chunkFiles[idx],
+        width: W,
+        height: H,
+        fps,
+        script: opts.script,
+        cast: opts.cast,
+        captions: Boolean(opts.captions),
+        startFrame: range.start,
+        endFrame: range.end,
+        thumbFile: opts.thumbFile && thumbFrame >= range.start && thumbFrame < range.end ? opts.thumbFile : undefined,
+        thumbFrame: opts.thumbFile && thumbFrame >= range.start && thumbFrame < range.end ? thumbFrame : undefined,
+      };
+      const jobFile = path.join(workDir, `job-${idx}.json`);
+      await fs.writeFile(jobFile, JSON.stringify(job));
+
+      let stderr = "";
+      let lastSent = 0;
+      const child = fork(workerScript, [jobFile], {
+        execArgv: ["--import", "tsx"],
+        silent: true,
+        env: process.env,
+      });
+      children.push(child);
+      child.stderr?.on("data", (d) => {
+        if (process.env.TOWN_RENDER_TIMING) process.stderr.write(`[child ${idx}] ${String(d)}`);
+        stderr += String(d);
+        if (stderr.length > 8000) stderr = stderr.slice(-4000);
+      });
+      child.on("message", (msg: { type?: string; done?: number }) => {
+        if (msg?.type !== "progress" || typeof msg.done !== "number") return;
+        lastSent = msg.done;
+        chunkDone[idx] = msg.done;
+        const totalDone = chunkDone.reduce((a, b) => a + b, 0);
+        if (totalDone > maxDone) maxDone = totalDone;
+        const now = Date.now();
+        if (now - lastReport >= 1200) {
+          lastReport = now;
+          const sceneIdx = sceneAtFrame(plan, fps, maxDone);
+          void report(
+            `Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`,
+            15 + Math.round((75 * maxDone) / plan.frames),
+          );
+        }
+      });
+      const code = await new Promise<number>((resolve) => {
+        child.on("error", () => resolve(1));
+        child.on("exit", (c) => resolve(c ?? 1));
+      });
+      if (code !== 0) {
+        const tail = stderr.split("\n").filter(Boolean).slice(-4).join("\n");
+        throw new Error(`Chunk ${idx + 1}/${jobs} failed (${lastSent}/${chunkTotal[idx]} frames, exit ${code}): ${tail}`);
+      }
+      chunkDone[idx] = chunkTotal[idx];
+      const stat = await fs.stat(chunkFiles[idx]).catch(() => null);
+      if (!stat || !stat.size) throw new Error(`Chunk ${idx + 1}/${jobs} left no file`);
+    });
+
+    await Promise.all([Promise.all(childDone), audioPromise, captionPromise]);
+    if (process.env.TOWN_RENDER_TIMING) console.error(`[parent] chunks+audio+captions done in ${Date.now() - __p0}ms`);
+    const sceneIdx = sceneAtFrame(plan, fps, plan.frames - 1);
+    await report(`Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`, 90);
+
+    // Stitch step: join the encoded chunks and add the soundtrack.
+    const listFile = path.join(workDir, "list.txt");
+    await fs.writeFile(listFile, chunkFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"));
+    await ffmpeg(
+      [
+        "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", listFile,
+        "-i", tmpAudio,
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "160k",
+        "-shortest",
+        "-movflags", "+faststart",
+        opts.outFile,
+      ],
+      300000,
+    );
+    if (process.env.TOWN_RENDER_TIMING) console.error(`[parent] stitched in ${Date.now() - __p0}ms`);
+    const stat = await fs.stat(opts.outFile).catch(() => null);
+    if (!stat || !stat.size) throw new Error("Rendered file is empty");
+    const thumb = opts.thumbFile
+      ? await fs
+          .stat(opts.thumbFile)
+          .then((s) => (s.size ? (opts.thumbFile as string) : null))
+          .catch(() => null)
+      : null;
+
+    return {
+      filePath: opts.outFile,
+      thumbPath: thumb,
+      durationSec: plan.total,
+      frames: plan.frames,
+      fps,
+      scenes: plan.dirs.length,
+      engine: "builtin-town3d-v2-parallel",
+    };
+  } finally {
+    await cleanup();
+  }
+}
+
+export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovieResult> {
+  const fps = opts.fps ?? 60;
+  const plan = buildPlan({ script: opts.script, cast: opts.cast, fps });
+  const report = async (stage: string, percent: number) => opts.progress?.(stage, percent);
+  const jobs = townRenderJobs(plan.frames);
+
+  if (jobs > 1) {
+    try {
+      return await renderParallel(opts, plan, jobs, report);
+    } catch (e) {
+      // Parallel path is an accelerator only. Fall back to one process so the
+      // video still finishes. Never log secrets; the error is short.
+      console.warn("[town3d] parallel render failed, using single process:", e instanceof Error ? e.message : String(e));
+    }
+  }
+  return renderSingle(opts, plan, report);
+}
+
 export { sceneDurations };
-void norm;
+void buildTown;

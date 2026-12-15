@@ -299,9 +299,84 @@ function torsoMesh(o: Outfit, role: RoleId): Mesh {
 
 /* -------------------------------- builder -------------------------------- */
 
-export function buildAvatar(spec: AvatarSpec, state: AvatarState): Mesh {
+type AvatarParts = {
+  torso: Mesh;
+  pack: Mesh | null;
+  legs: Mesh;
+  arm: Mesh;
+  head: Mesh;
+};
+
+/**
+ * Local-space geometry for one outfit and face. None of it depends on time,
+ * position or pose, so it is built once and shared by every frame that shows
+ * this character. The per-frame step only places these parts.
+ */
+const partsCache = new Map<string, AvatarParts>();
+const PARTS_CACHE_MAX = 48;
+
+function avatarParts(spec: AvatarSpec, face: FaceId): AvatarParts {
+  const key = `${spec.color}|${spec.look}|${spec.role}|${spec.skin ?? 0.35}|${face}`;
+  const hit = partsCache.get(key);
+  if (hit) return hit;
+
   const o = outfitFor(spec);
   const skin = SKIN[Math.floor((spec.skin ?? 0.35) * SKIN.length) % SKIN.length];
+
+  const legs: Mesh = [];
+  legs.push(...place(bevelBox(0.86, 1.9, 0.9, o.pants, 0.05), trs([0, -0.95, 0])));
+  legs.push(...place(box(0.95, 0.26, 1.15, o.shoe, 0), trs([0, -1.78, 0.12])));
+  legs.push(...place(box(0.97, 0.1, 1.17, shade(o.shoe, 0.9)), trs([0, -1.89, 0.12])));
+
+  const torso = torsoMesh(o, spec.role);
+
+  let pack: Mesh | null = null;
+  if (o.backpack) {
+    pack = [
+      ...place(bevelBox(1.15, 1.35, 0.55, color("#3a4a5c"), 0.06), trs([0, 1.15, -0.72])),
+      ...place(box(0.9, 0.28, 0.2, color("#2c3a48")), trs([0, 0.6, -0.98])),
+    ];
+  }
+
+  const arm: Mesh = [];
+  arm.push(...place(bevelBox(0.8, 2.0, 0.92, o.shirt, 0.06), trs([0, -1.0, 0])));
+  arm.push(...place(bevelBox(0.72, 0.36, 0.84, skin, 0.04), trs([0, -2.08, 0])));
+  if (o.varsity) arm.push(...place(box(0.84, 0.5, 0.94, o.shirt2), trs([0, -1.5, 0])));
+
+  const head: Mesh = [];
+  head.push(...place(bevelBox(0.46, 0.5, 0.46, skin, 0.04), trs([0, -0.32, 0])));
+  head.push(...place(bevelBox(1.28, 1.24, 1.28, skin, 0.1), trs([0, 0, 0])));
+  // ears
+  head.push(...place(bevelBox(0.12, 0.3, 0.28, shade(skin, 0.95), 0.03), trs([-0.66, 0, 0])));
+  head.push(...place(bevelBox(0.12, 0.3, 0.28, shade(skin, 0.95), 0.03), trs([0.66, 0, 0])));
+  head.push(...hairMesh(o.hairStyle, o.hair, 0));
+  head.push(...faceMesh(face));
+  if (o.hoodUp) {
+    head.push(...place(bevelBox(1.72, 1.6, 0.4, shade(o.shirt, 0.9), 0.1), trs([0, -0.05, -0.66])));
+    head.push(...place(bevelBox(1.7, 0.34, 1.1, shade(o.shirt, 0.94), 0.1), trs([0, 0.66, -0.26])));
+    head.push(...place(bevelBox(0.42, 1.5, 1.42, shade(o.shirt, 0.88), 0.08), trs([-0.7, -0.05, -0.2])));
+    head.push(...place(bevelBox(0.42, 1.5, 1.42, shade(o.shirt, 0.88), 0.08), trs([0.7, -0.05, -0.2])));
+  }
+  if (o.headphones) {
+    head.push(...place(box(1.42, 0.16, 0.16, color("#22242c")), trs([0, 0.7, 0])));
+    head.push(...place(box(0.18, 0.5, 0.18, color("#22242c")), trs([-0.7, 0.46, 0])));
+    head.push(...place(box(0.18, 0.5, 0.18, color("#22242c")), trs([0.7, 0.46, 0])));
+    head.push(...place(cylinderLike(0.2, 0.16, color("#2f3340")), trs([-0.72, 0.2, 0])));
+    head.push(...place(cylinderLike(0.2, 0.16, color("#2f3340")), trs([0.72, 0.2, 0])));
+  }
+
+  const parts: AvatarParts = { torso, pack, legs, arm, head };
+  if (partsCache.size >= PARTS_CACHE_MAX) {
+    const first = partsCache.keys().next().value;
+    if (first !== undefined) partsCache.delete(first);
+  }
+  partsCache.set(key, parts);
+  return parts;
+}
+
+export function buildAvatar(spec: AvatarSpec, state: AvatarState): Mesh {
+  const o = outfitFor(spec);
+  const parts = avatarParts(spec, state.face);
   const t = state.time;
   const pose = state.pose;
   const walk = pose === "walk";
@@ -320,10 +395,6 @@ export function buildAvatar(spec: AvatarSpec, state: AvatarState): Mesh {
   // legs: pivot at the hip
   const legSwing = sit ? -Math.PI / 2.05 : walk ? swing * 0.55 : 0;
   const legSwingB = sit ? -Math.PI / 2.05 : walk ? -swing * 0.55 : 0;
-  const legs: Mesh = [];
-  legs.push(...place(bevelBox(0.86, 1.9, 0.9, o.pants, 0.05), trs([0, -0.95, 0])));
-  legs.push(...place(box(0.95, 0.26, 1.15, o.shoe, 0), trs([0, -1.78, 0.12])));
-  legs.push(...place(box(0.97, 0.1, 1.17, shade(o.shoe, 0.9)), trs([0, -1.89, 0.12])));
 
   const hipY = 1.98 + rootY + bob;
   if (sit) {
@@ -335,40 +406,27 @@ export function buildAvatar(spec: AvatarSpec, state: AvatarState): Mesh {
       out.push(...place(box(0.88, 0.24, 1.02, o.shoe), trs([x, hipY - 1.68, 1.18])));
     }
   } else {
-    out.push(...place(legs, trs([-0.48, hipY, 0], [legSwing, 0, 0])));
-    out.push(...place(legs, trs([0.48, hipY, 0], [legSwingB, 0, 0])));
+    out.push(...place(parts.legs, trs([-0.48, hipY, 0], [legSwing, 0, 0])));
+    out.push(...place(parts.legs, trs([0.48, hipY, 0], [legSwingB, 0, 0])));
   }
 
   // torso leans slightly while walking
   const torsoLean = lean + (walk ? 0.05 : 0) + downcast * 0.05;
-  const torso = torsoMesh(o, spec.role);
   const torsoM = trs([0, hipY, 0], [torsoLean, 0, 0]);
-  out.push(...place(torso, torsoM));
+  out.push(...place(parts.torso, torsoM));
 
   // backpack sits on the back of the torso
-  if (o.backpack) {
-    const pack = [
-      ...place(bevelBox(1.15, 1.35, 0.55, color("#3a4a5c"), 0.06), trs([0, 1.15, -0.72])),
-      ...place(box(0.9, 0.28, 0.2, color("#2c3a48")), trs([0, 0.6, -0.98])),
-    ];
-    out.push(...place(pack, torsoM));
+  if (parts.pack) {
+    out.push(...place(parts.pack, torsoM));
   }
 
   // arms: pivot at the shoulder
-  const armBase = (side: number) => {
-    const m: Mesh = [];
-    m.push(...place(bevelBox(0.8, 2.0, 0.92, o.shirt, 0.06), trs([0, -1.0, 0])));
-    m.push(...place(bevelBox(0.72, 0.36, 0.84, skin, 0.04), trs([0, -2.08, 0])));
-    if (o.varsity) m.push(...place(box(0.84, 0.5, 0.94, o.shirt2), trs([0, -1.5, 0])));
-    void side;
-    return m;
-  };
   const shoulderY = 1.74;
   const waveArm = pose === "wave" ? -2.35 + Math.sin(t * 7) * 0.18 : 0;
   const armSwingA = walk ? -swing * 0.5 : Math.sin(t * 1.3) * 0.03;
   const armSwingB = walk ? swing * 0.5 : -Math.sin(t * 1.3) * 0.03;
-  const armL = place(armBase(-1), trs([-1.42, shoulderY, 0], [armSwingA, 0, 0.06]));
-  const armR = place(armBase(1), trs([1.42, shoulderY, 0], [waveArm || armSwingB, 0, waveArm ? -0.35 : -0.06]));
+  const armL = place(parts.arm, trs([-1.42, shoulderY, 0], [armSwingA, 0, 0.06]));
+  const armR = place(parts.arm, trs([1.42, shoulderY, 0], [waveArm || armSwingB, 0, waveArm ? -0.35 : -0.06]));
   out.push(...place(armL, torsoM), ...place(armR, torsoM));
 
   // neck + head
@@ -376,28 +434,7 @@ export function buildAvatar(spec: AvatarSpec, state: AvatarState): Mesh {
   const headTilt = (state.headPitch ?? 0) + downcast * 0.28 + regret * 0.16;
   const headTurn = (state.headYaw ?? 0) + (pose === "turnAway" ? 0.55 : 0);
   const headGroup = trs([0, 0, 0], [headTilt, headTurn, 0]);
-  const head: Mesh = [];
-  head.push(...place(bevelBox(0.46, 0.5, 0.46, skin, 0.04), trs([0, -0.32, 0])));
-  head.push(...place(bevelBox(1.28, 1.24, 1.28, skin, 0.1), trs([0, 0, 0])));
-  // ears
-  head.push(...place(bevelBox(0.12, 0.3, 0.28, shade(skin, 0.95), 0.03), trs([-0.66, 0, 0])));
-  head.push(...place(bevelBox(0.12, 0.3, 0.28, shade(skin, 0.95), 0.03), trs([0.66, 0, 0])));
-  head.push(...hairMesh(o.hairStyle, o.hair, 0));
-  head.push(...faceMesh(state.face));
-  if (o.hoodUp) {
-    head.push(...place(bevelBox(1.72, 1.6, 0.4, shade(o.shirt, 0.9), 0.1), trs([0, -0.05, -0.66])));
-    head.push(...place(bevelBox(1.7, 0.34, 1.1, shade(o.shirt, 0.94), 0.1), trs([0, 0.66, -0.26])));
-    head.push(...place(bevelBox(0.42, 1.5, 1.42, shade(o.shirt, 0.88), 0.08), trs([-0.7, -0.05, -0.2])));
-    head.push(...place(bevelBox(0.42, 1.5, 1.42, shade(o.shirt, 0.88), 0.08), trs([0.7, -0.05, -0.2])));
-  }
-  if (o.headphones) {
-    head.push(...place(box(1.42, 0.16, 0.16, color("#22242c")), trs([0, 0.7, 0])));
-    head.push(...place(box(0.18, 0.5, 0.18, color("#22242c")), trs([-0.7, 0.46, 0])));
-    head.push(...place(box(0.18, 0.5, 0.18, color("#22242c")), trs([0.7, 0.46, 0])));
-    head.push(...place(cylinderLike(0.2, 0.16, color("#2f3340")), trs([-0.72, 0.2, 0])));
-    head.push(...place(cylinderLike(0.2, 0.16, color("#2f3340")), trs([0.72, 0.2, 0])));
-  }
-  out.push(...place(head, mat4Concat(torsoM, headM, headGroup)));
+  out.push(...place(parts.head, mat4Concat(torsoM, headM, headGroup)));
 
   // soft contact shadow
   const shadow: Mesh = [];
