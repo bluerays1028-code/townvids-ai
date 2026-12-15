@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { checkQuota } from "@/lib/limits";
 import { getSettings } from "@/lib/settings";
+import { DURATIONS } from "@/lib/presets";
 
 export const runtime = "nodejs";
 
@@ -32,8 +33,10 @@ export async function POST(req: Request) {
   const settings = await getSettings();
   if (settings["afk.enabled"] === "false") return NextResponse.json({ error: "The AFK generator is switched off right now." }, { status: 403 });
   const body = await req.json().catch(() => ({}));
+  let durationSec = parseInt(body.durationSec, 10) || 30;
+  if (!DURATIONS.includes(durationSec as (typeof DURATIONS)[number])) durationSec = 30;
   try {
-    await checkQuota(user.id, { durationSec: parseInt(body.durationSec, 10) || 30, needAfk: true });
+    await checkQuota(user.id, { durationSec, needAfk: true });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : "AFK is not available." }, { status: (e as { status?: number }).status ?? 400 });
   }
@@ -55,7 +58,7 @@ export async function POST(req: Request) {
       dailyLimit: Math.max(1, Math.min(owner ? 500 : 40, parseInt(body.dailyLimit, 10) || 6)),
       autoPublish: Boolean(body.autoPublish),
       aspectRatio: ["9:16", "16:9", "1:1"].includes(body.aspectRatio) ? body.aspectRatio : "9:16",
-      durationSec: parseInt(body.durationSec, 10) || 30,
+      durationSec,
       voice: String(body.voice || "narrator"),
       status: "ACTIVE",
       nextRunAt: new Date(Date.now() + 1500),

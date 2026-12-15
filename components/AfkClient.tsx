@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Bot, Pause, Play, Square, Trash2, Zap, Info, Film } from "lucide-react";
-import { ENVIRONMENTS, PLATFORMS, STYLES } from "@/lib/presets";
+import { DURATIONS, ENVIRONMENTS, PLATFORMS, STYLES, durationLabel } from "@/lib/presets";
 
 type Campaign = {
   id: string; name: string; status: string; style: string; environment: string; theme: string;
@@ -132,7 +132,7 @@ export function AfkClient({ allowed, planName, maxDuration, enabled, maxVideos, 
               <div>
                 <label className="label">Length</label>
                 <select className="select" value={form.durationSec} onChange={(e) => setForm({ ...form, durationSec: parseInt(e.target.value, 10) })}>
-                  {[15, 30, 45, 60, 90].filter((d) => d <= maxDuration).map((d) => <option key={d} value={d}>{d}s</option>)}
+                  {DURATIONS.filter((d) => d <= maxDuration).map((d) => <option key={d} value={d}>{durationLabel(d)}</option>)}
                 </select>
               </div>
               <div>

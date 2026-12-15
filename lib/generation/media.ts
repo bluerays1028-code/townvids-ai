@@ -4,6 +4,7 @@ import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import os from "os";
+import { stripStageTags } from "./text";
 
 const run = promisify(execFile);
 
@@ -33,11 +34,13 @@ export function voiceFor(look: string, narratorVoice: string) {
 }
 
 export async function synthSpeech(text: string, outFile: string, voice: string, pitch = "+0Hz", rate = "+0%") {
-  const clean = text.replace(/\s+/g, " ").slice(0, 500);
+  // Stage and scene tags must never be read aloud by the voice.
+  const clean = stripStageTags(text).slice(0, 500);
+  if (!clean) throw new Error("No speech text left after removing stage tags");
   await run(
     "edge-tts",
     ["--voice", voice, `--pitch=${pitch}`, `--rate=${rate}`, "--text", clean, "--write-media", outFile],
-    { timeout: 60000 }
+    { timeout: 90000 }
   );
   const stat = await fs.stat(outFile);
   if (!stat.size) throw new Error("TTS returned an empty file");
@@ -116,6 +119,34 @@ export async function videoCodecArgs(threads?: number): Promise<string[]> {
   }
   if (codecCache) return [...codecCache];
   return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", ...(threads ? ["-threads", String(threads)] : [])];
+}
+
+/**
+ * Timeout for a render step. Longer videos get more time, and
+ * RENDER_TIMEOUT_MS can override the value on the server.
+ */
+export function renderTimeoutMs(durationSec = 60) {
+  const env = parseInt(process.env.RENDER_TIMEOUT_MS || "", 10);
+  if (Number.isFinite(env) && env > 0) return env;
+  return Math.max(600000, Math.round(Math.max(1, durationSec) * 20000));
+}
+
+/** True when the MP4 contains at least one audio stream. */
+export async function hasAudioStream(file: string): Promise<boolean> {
+  const bin = ffmpegPath();
+  try {
+    await fs.access(bin);
+  } catch {
+    return false;
+  }
+  let stderr = "";
+  try {
+    const res = await run(bin, ["-hide_banner", "-i", file], { timeout: 30000 });
+    stderr = String(res.stderr || "");
+  } catch (e) {
+    stderr = String((e as { stderr?: string }).stderr || "");
+  }
+  return /Stream #\d+:\d+[^\n]*Audio:/.test(stderr);
 }
 
 export async function ffmpeg(args: string[], timeout = 240000) {

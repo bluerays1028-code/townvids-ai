@@ -40,10 +40,16 @@ async function main() {
   const plans = [
     { id: "FREE", name: "Free", priceCents: 0, dailyVideos: 2, monthlyVideos: 20, maxDuration: 30, afkAllowed: false, socialAllowed: false, aiModels: "builtin", sortOrder: 0, features: JSON.stringify(["2 videos per day", "Up to 30s videos", "AI story, voices, subtitles and music", "Personal video library"]) },
     { id: "PRO", name: "Pro", priceCents: 1900, dailyVideos: 10, monthlyVideos: 200, maxDuration: 60, afkAllowed: true, socialAllowed: true, aiModels: "builtin,ai-video", sortOrder: 1, features: JSON.stringify(["10 videos per day", "Up to 60s videos", "AFK cloud generator", "Auto publish to YouTube, TikTok and Instagram", "Saved prompt library"]) },
-    { id: "PREMIUM", name: "Premium", priceCents: 4900, dailyVideos: 40, monthlyVideos: 900, maxDuration: 90, afkAllowed: true, socialAllowed: true, aiModels: "builtin,ai-video,premium-models", sortOrder: 2, features: JSON.stringify(["40 videos per day", "Up to 90s videos", "Priority render queue", "Premium AI video models", "Full social automation"]) },
+    { id: "PREMIUM", name: "Premium", priceCents: 4900, dailyVideos: 40, monthlyVideos: 900, maxDuration: 300, afkAllowed: true, socialAllowed: true, aiModels: "builtin,ai-video,premium-models", sortOrder: 2, features: JSON.stringify(["40 videos per day", "Up to 300s videos", "Priority render queue", "Premium AI video models", "Full social automation"]) },
   ];
   for (const p of plans) {
-    await db.plan.upsert({ where: { id: p.id }, update: {}, create: { ...p, interval: "month", active: true } });
+    // Upgrade the old 90s Premium limit once, without overwriting other admin edits.
+    const existingPlan = await db.plan.findUnique({ where: { id: p.id } });
+    await db.plan.upsert({
+      where: { id: p.id },
+      update: p.id === "PREMIUM" && existingPlan && existingPlan.maxDuration <= 90 ? { maxDuration: 300, features: p.features } : {},
+      create: { ...p, interval: "month", active: true },
+    });
   }
   console.log("Plans ready.");
 }

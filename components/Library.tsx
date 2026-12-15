@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Play, Download, Trash2, RefreshCw, Pencil, Share2, X, Film, Clock } from "lucide-react";
+import { Play, Download, Trash2, RefreshCw, Pencil, Share2, X, Film, Clock, XCircle } from "lucide-react";
 import { STYLES, ENVIRONMENTS } from "@/lib/presets";
 
 type Publish = { id: string; platform: string; status: string; remoteUrl?: string | null; error?: string | null };
@@ -58,6 +58,14 @@ export function Library() {
     const res = await fetch(`/api/videos/${v.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "regenerate", prompt: v.prompt }) });
     const d = await res.json();
     setMsg(res.ok ? "Regeneration started." : d.error);
+    setTimeout(() => setMsg(""), 4000);
+    load();
+  }
+
+  async function cancelJob(v: Video) {
+    const res = await fetch(`/api/videos/${v.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "cancel" }) });
+    const d = await res.json();
+    setMsg(res.ok ? "Job cancelled." : d.error);
     setTimeout(() => setMsg(""), 4000);
     load();
   }
@@ -126,6 +134,7 @@ export function Library() {
                   </div>
                 )}
                 {v.status === "FAILED" && <span className="absolute left-2 top-2 chip !border-red-400/40 !bg-red-500/20 !text-red-200">Failed</span>}
+                {v.status === "CANCELLED" && <span className="absolute left-2 top-2 chip !border-amber-400/40 !bg-amber-500/20 !text-amber-200">Cancelled</span>}
                 {v.source === "AFK" && <span className="absolute right-2 top-2 chip !text-[0.6rem]">AFK</span>}
               </button>
               <div className="p-3">
@@ -144,6 +153,9 @@ export function Library() {
                   {v.filePath && <a href={v.filePath} download className="btn btn-ghost !px-2.5 !py-1.5 !text-xs"><Download size={13} /> MP4</a>}
                   {v.status === "COMPLETED" && <Link href="/social" className="btn btn-ghost !px-2.5 !py-1.5 !text-xs"><Share2 size={13} /> Publish</Link>}
                   <button onClick={() => { setEditing(v); setEditPrompt(v.prompt); }} className="btn btn-ghost !px-2.5 !py-1.5 !text-xs"><Pencil size={13} /></button>
+                  {["QUEUED", "PROCESSING"].includes(v.status) && (
+                    <button onClick={() => cancelJob(v)} className="btn btn-danger !px-2.5 !py-1.5 !text-xs" title="Cancel / Reset Job"><XCircle size={13} /> Cancel</button>
+                  )}
                   <button onClick={() => regenerate(v)} className="btn btn-ghost !px-2.5 !py-1.5 !text-xs" title="Regenerate"><RefreshCw size={13} /></button>
                   <button onClick={() => remove(v)} className="btn btn-danger !px-2.5 !py-1.5 !text-xs"><Trash2 size={13} /></button>
                 </div>
@@ -165,6 +177,7 @@ export function Library() {
               <a href={open.filePath!} download className="btn btn-primary !py-2 !text-sm"><Download size={15} /> Download</a>
               {open.subtitlePath && <a href={open.subtitlePath} download className="btn btn-ghost !py-2 !text-sm">SRT</a>}
               <button onClick={() => { setOpen(null); regenerate(open); }} className="btn btn-ghost !py-2 !text-sm"><RefreshCw size={14} /> Regenerate</button>
+              {open.status === "CANCELLED" && <span className="chip !text-[0.65rem]">Cancelled</span>}
             </div>
           </div>
         </div>

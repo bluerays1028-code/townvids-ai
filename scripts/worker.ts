@@ -10,6 +10,7 @@ import { resolveCast } from "../lib/generation/cast";
 import { getSettings, setSetting } from "../lib/settings";
 import { runPublish } from "../lib/social/publish";
 import type { Platform } from "../lib/social";
+import { logError } from "../lib/ratelimit";
 
 const db = new PrismaClient();
 const running = new Set<string>();
@@ -24,6 +25,8 @@ async function claimAndRender(videoId: string) {
     await processVideo(videoId);
   } catch (e) {
     log("render error", videoId, e);
+    const message = e instanceof Error ? e.stack || e.message : String(e);
+    await logError("Worker job crashed", { videoId, message: message.slice(0, 3500) });
   } finally {
     running.delete(videoId);
   }
@@ -33,15 +36,24 @@ async function tick() {
   const settings = await getSettings(true);
   await setSetting("worker.lastSeen", new Date().toISOString());
 
-  // Watchdog: a crashed or restarted web process can leave a job stuck in PROCESSING.
-  const stalled = await db.video.findMany({
-    where: { status: "PROCESSING", startedAt: { lt: new Date(Date.now() - 4 * 60 * 1000) } },
-    select: { id: true },
+  // Watchdog: only recover PROCESSING jobs that stopped sending progress.
+  // Long videos keep updating heartbeatAt, so they are never reset to 0%.
+  // A job running in this process is never touched. The default wait is 10
+  // minutes, and WORKER_STALL_MS can raise or lower it.
+  const stallMs = Math.max(60000, parseInt(settings["gen.stallMs"] || process.env.WORKER_STALL_MS || "600000", 10) || 600000);
+  const processing = await db.video.findMany({
+    where: { status: "PROCESSING" },
+    select: { id: true, startedAt: true, heartbeatAt: true },
   });
-  for (const s of stalled) {
+  for (const s of processing) {
     if (running.has(s.id)) continue;
-    await db.video.update({ where: { id: s.id }, data: { status: "QUEUED", progress: 0, stage: "Restarted by worker", startedAt: null } });
-    log("recovered stalled job", s.id);
+    const last = s.heartbeatAt ?? s.startedAt;
+    if (last && Date.now() - last.getTime() < stallMs) continue;
+    const recovered = await db.video.updateMany({
+      where: { id: s.id, status: "PROCESSING" },
+      data: { status: "QUEUED", progress: 0, stage: "Restarted by worker", startedAt: null, heartbeatAt: null },
+    });
+    if (recovered.count) log("recovered stalled job", s.id);
   }
   const concurrency = Math.max(1, parseInt(settings["gen.workerConcurrency"] || "1", 10));
   if (running.size < concurrency) {
@@ -96,6 +108,8 @@ async function tick() {
           durationSec: camp.durationSec,
           aspectRatio: camp.aspectRatio,
           voice: camp.voice,
+          engine: "builtin",
+          hookCaptions: true,
           source: "AFK",
           afkId: camp.id,
           status: "QUEUED",

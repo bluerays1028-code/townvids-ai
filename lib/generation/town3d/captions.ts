@@ -5,6 +5,7 @@
 import fs from "fs";
 import path from "path";
 import sharp from "sharp";
+import { stripStageTags } from "../text";
 
 type Font = {
   getPath(text: string, x: number, y: number, size: number): { toPathData(): string };
@@ -29,7 +30,7 @@ function loadFont(): Font | null {
 }
 
 export function wrapCaption(text: string, maxChars = 26, maxLines = 2): string[] {
-  const words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const words = stripStageTags(text).split(" ").filter(Boolean);
   const lines: string[] = [];
   let cur = "";
   for (const w of words) {
@@ -60,10 +61,11 @@ const CAPTION_CACHE_MAX = 48;
  * Results are cached, so the same caption text is built only once.
  */
 export function buildCaption(text: string, W: number, H: number): Promise<CaptionOverlay | null> {
-  const key = `${W}x${H}|${text}`;
+  const cleanText = stripStageTags(text);
+  const key = `${W}x${H}|${cleanText}`;
   const hit = captionCache.get(key);
   if (hit) return hit;
-  const job = buildCaptionUncached(text, W, H);
+  const job = buildCaptionUncached(cleanText, W, H);
   if (captionCache.size >= CAPTION_CACHE_MAX) {
     const first = captionCache.keys().next().value;
     if (first !== undefined) captionCache.delete(first);
@@ -74,7 +76,7 @@ export function buildCaption(text: string, W: number, H: number): Promise<Captio
 
 async function buildCaptionUncached(text: string, W: number, H: number): Promise<CaptionOverlay | null> {
   const f = loadFont();
-  const clean = text.replace(/\s+/g, " ").trim();
+  const clean = stripStageTags(text);
   if (!f || !clean) return null;
   const size = Math.round(W * 0.048);
   const lineH = Math.round(size * 1.32);

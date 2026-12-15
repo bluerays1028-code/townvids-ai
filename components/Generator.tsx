@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Sparkles, Wand2, Download, Play, RefreshCw, CheckCircle2, AlertTriangle, Clock, Share2, Bookmark } from "lucide-react";
-import { ASPECTS, CHARACTER_OPTIONS, DURATIONS, ENVIRONMENTS, ROLES, STYLES, VOICES, defaultRole } from "@/lib/presets";
+import { Sparkles, Wand2, Download, Play, RefreshCw, CheckCircle2, AlertTriangle, Clock, Share2, Bookmark, XCircle } from "lucide-react";
+import { ASPECTS, CHARACTER_OPTIONS, DURATIONS, ENVIRONMENTS, ROLES, STYLES, VOICES, defaultRole, durationLabel } from "@/lib/presets";
 
 type PlanProp = { id: string; name: string; dailyVideos: number; monthlyVideos: number; maxDuration: number; afkAllowed: boolean };
 type Usage = { today: number; month: number; total: number };
@@ -26,12 +26,12 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
   const [environment, setEnvironment] = useState("brookhaven");
   const [characters, setCharacters] = useState<string[]>(["cody", "mia"]);
   const [roles, setRoles] = useState<Record<string, string>>({ cody: "CHILDHOOD_CASUAL", mia: "POPULAR_RICH" });
-  const [hookCaptions, setHookCaptions] = useState(false);
-  const maxDuration = owner ? 90 : plan.maxDuration;
+  const [hookCaptions, setHookCaptions] = useState(true);
+  const maxDuration = owner ? 300 : plan.maxDuration;
   const [duration, setDuration] = useState(Math.min(30, maxDuration));
   const [aspect, setAspect] = useState("9:16");
-  const [voice, setVoice] = useState("silent");
-  const [engine, setEngine] = useState("auto");
+  const [voice, setVoice] = useState("narrator");
+  const [engine, setEngine] = useState("builtin");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [video, setVideo] = useState<Video | null>(null);
@@ -92,7 +92,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
       if (!res.ok) return;
       const d = await res.json();
       setVideo(d.video);
-      if (d.video.status === "COMPLETED" || d.video.status === "FAILED") {
+      if (["COMPLETED", "FAILED", "CANCELLED"].includes(d.video.status)) {
         setBusy(false);
         if (d.video.status === "COMPLETED") {
           if ("Notification" in window && Notification.permission === "granted") {
@@ -129,8 +129,24 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
 
   function pickStyle(id: string) {
     setStyle(id);
-    // In This Town is a silent edit unless the user asks for a narrator.
-    if (id === "inthistown") setVoice("silent");
+  }
+
+  async function cancelJob() {
+    if (!video) return;
+    setError("");
+    try {
+      const res = await fetch(`/api/videos/${video.id}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "cancel" }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || "Could not cancel the job.");
+      setBusy(false);
+      setVideo((v) => (v ? { ...v, status: "CANCELLED", stage: "Cancelled", error: "Job cancelled by user." } : v));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not cancel the job.");
+    }
   }
 
   async function generate() {
@@ -175,7 +191,8 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
   }
 
   const done = video?.status === "COMPLETED";
-  const failed = video?.status === "FAILED";
+  const cancelled = video?.status === "CANCELLED";
+  const failed = video?.status === "FAILED" || cancelled;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-5 sm:py-10">
@@ -310,7 +327,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
               <label className="label">Length</label>
               <div className="flex flex-wrap gap-1.5">
                 {DURATIONS.filter((d) => d <= maxDuration).map((d) => (
-                  <button key={d} onClick={() => setDuration(d)} className={`chip ${duration === d ? "chip-active" : ""}`}>{d}s</button>
+                  <button key={d} onClick={() => setDuration(d)} className={`chip ${duration === d ? "chip-active" : ""}`}>{durationLabel(d)}</button>
                 ))}
               </div>
             </div>
@@ -331,8 +348,8 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
             <div>
               <label className="label">Render engine</label>
               <select className="select" value={engine} onChange={(e) => setEngine(e.target.value)}>
-                <option value="auto">Auto (best available)</option>
                 <option value="builtin">Built-in town renderer (fast, no extra cost)</option>
+                <option value="auto">Auto (best available)</option>
                 <option value="ai">Real AI video model (needs API key)</option>
               </select>
             </div>
@@ -341,7 +358,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
           <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
             <div>
               <p className="text-xs font-semibold">Viral hook caption</p>
-              <p className="text-[0.7rem] text-white/40">Off = pure silent edit. On = short white captions, 5-7 words per scene.</p>
+              <p className="text-[0.7rem] text-white/40">On = short white captions, 5-7 words per scene. Off = no on-screen hook captions.</p>
             </div>
             <button
               type="button"
@@ -401,17 +418,19 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
                   })}
                 </ul>
                 <button
-                  disabled={!video}
-                  onClick={async () => { try { await fetch(`/api/videos/${video!.id}`, { method: "PATCH", body: JSON.stringify({}) }); } catch {} }}
-                  className="hidden"
-                />
+                  type="button"
+                  onClick={cancelJob}
+                  className="btn btn-danger mt-4 w-full !py-2 !text-sm"
+                >
+                  <XCircle size={15} /> Cancel / Reset Job
+                </button>
               </div>
             )}
 
             {failed && (
-              <div className="rounded-2xl border border-red-400/30 bg-red-500/10 p-5">
-                <p className="font-semibold text-red-200">Generation failed</p>
-                <p className="mt-1 text-sm text-red-200/70">{video?.error || "Unknown error."}</p>
+              <div className={`rounded-2xl border p-5 ${cancelled ? "border-amber-400/30 bg-amber-500/10" : "border-red-400/30 bg-red-500/10"}`}>
+                <p className={`font-semibold ${cancelled ? "text-amber-200" : "text-red-200"}`}>{cancelled ? "Generation cancelled" : "Generation failed"}</p>
+                <p className={`mt-1 text-sm ${cancelled ? "text-amber-200/70" : "text-red-200/70"}`}>{video?.error || "Unknown error."}</p>
                 <button className="btn btn-ghost mt-3" onClick={async () => {
                   const r = await fetch(`/api/videos/${video!.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "retry" }) });
                   if (r.ok) { setBusy(true); startedAt.current = Date.now(); setVideo({ ...video!, status: "QUEUED", progress: 0, stage: "Queued", error: null }); }

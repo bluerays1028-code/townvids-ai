@@ -5,7 +5,7 @@ import { checkQuota, usageSummary } from "@/lib/limits";
 import { rateLimit } from "@/lib/ratelimit";
 import { kickIfNoWorker } from "@/lib/generation/runner";
 import { getPlan } from "@/lib/plans";
-import { DURATIONS, ROLES } from "@/lib/presets";
+import { DURATIONS, ROLES, VOICES } from "@/lib/presets";
 
 export const runtime = "nodejs";
 
@@ -62,20 +62,22 @@ export async function POST(req: Request) {
   const environment = String(body.environment || "brookhaven");
   const characters = Array.isArray(body.characters) ? body.characters.slice(0, 4).map(String) : ["cody", "mia"];
   const aspectRatio = ["9:16", "16:9", "1:1"].includes(body.aspectRatio) ? body.aspectRatio : "9:16";
-  const voice = String(body.voice || "silent");
+  const voice = VOICES.some((v) => v.id === body.voice) ? String(body.voice) : "narrator";
   const rolesRaw = body.roles && typeof body.roles === "object" ? (body.roles as Record<string, unknown>) : {};
   const roles: Record<string, string> = {};
   for (const [key, value] of Object.entries(rolesRaw)) {
     if (typeof value === "string" && ROLES.some((r) => r.id === value)) roles[String(key)] = value;
   }
-  const hookCaptions = Boolean(body.hookCaptions);
-  const engine = ["auto", "builtin", "ai"].includes(body.engine) ? body.engine : "auto";
+  // Hook captions are on by default; only an explicit false turns them off.
+  const hookCaptions = body.hookCaptions === undefined || body.hookCaptions === null ? true : Boolean(body.hookCaptions);
+  const engine = ["auto", "builtin", "ai"].includes(body.engine) ? body.engine : "builtin";
   let durationSec = parseInt(body.durationSec, 10) || 30;
   if (!DURATIONS.includes(durationSec as (typeof DURATIONS)[number])) durationSec = 30;
 
   try {
     const { plan } = await checkQuota(user.id, { durationSec });
-    durationSec = Math.min(durationSec, plan.maxDuration);
+    // The owner account is unlimited and may render every supported length.
+    if (user.role !== "OWNER") durationSec = Math.min(durationSec, plan.maxDuration);
     const video = await db.video.create({
       data: {
         userId: user.id,

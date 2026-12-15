@@ -25,7 +25,7 @@ export default async function AfkPage() {
     <AfkClient
       allowed={plan.afkAllowed || user.role === "OWNER"}
       planName={plan.name}
-      maxDuration={user.role === "OWNER" ? 90 : plan.maxDuration}
+      maxDuration={user.role === "OWNER" ? 300 : plan.maxDuration}
       enabled={settings["afk.enabled"] !== "false"}
       maxVideos={user.role === "OWNER" ? 500 : parseInt(settings["afk.maxVideosPerCampaign"] || "12", 10)}
       minInterval={parseInt(settings["afk.minIntervalMinutes"] || "5", 10)}

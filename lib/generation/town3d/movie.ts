@@ -13,7 +13,10 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import sharp from "sharp";
-import { ffmpeg, ffmpegPath, videoCodecArgs } from "../media";
+import { ffmpeg, ffmpegPath, renderTimeoutMs, videoCodecArgs } from "../media";
+import { JobCancelledError, isJobCancelled } from "../cancel";
+import { sanitizeScript } from "../text";
+import { writeStoryAudio } from "./narration";
 import type { Script } from "../story";
 import { buildAvatar, type RoleId } from "./avatar";
 import { directScene, type BeatDirection, type CharacterSeed } from "./cinema";
@@ -47,7 +50,13 @@ export type TownMovieOptions = {
   outFile: string;
   thumbFile?: string;
   captions?: boolean;
+  /** Voice preset id from lib/presets.ts. "silent" (or empty) skips narration. */
+  voice?: string;
   progress?: (stage: string, percent: number) => Promise<void> | void;
+  /** Returns true when the user cancelled the video in the database. */
+  isCancelled?: () => Promise<boolean> | boolean;
+  /** Receives non-fatal worker errors so the Owner dashboard can log them. */
+  onWarning?: (message: string) => Promise<void> | void;
 };
 
 export type TownMovieResult = {
@@ -300,6 +309,29 @@ function sceneAtFrame(plan: Plan, fps: number, frame: number): number {
   return i;
 }
 
+/** Watches for cancellation while work is in flight. */
+function cancelPoller(isCancelled?: () => Promise<boolean> | boolean) {
+  let stopped = false;
+  let cancelled = false;
+  const timer = isCancelled
+    ? setInterval(async () => {
+        if (stopped || cancelled || !isCancelled) return;
+        try {
+          if (await isCancelled()) cancelled = true;
+        } catch {
+          /* keep rendering; the next DB progress write will report the real error */
+        }
+      }, 1500)
+    : null;
+  return {
+    isCancelled: () => cancelled,
+    stop: () => {
+      stopped = true;
+      if (timer) clearInterval(timer);
+    },
+  };
+}
+
 /**
  * Renders frames [start, end) of the timeline, including dissolves and hook
  * captions. Shared town meshes are cached across scenes in this process.
@@ -317,16 +349,19 @@ async function renderFrameRange(p: {
   thumbFrame?: number;
   write: (buf: Buffer) => Promise<void>;
   onProgress?: (done: number, total: number) => Promise<void> | void;
+  cancelled?: () => boolean;
 }): Promise<string | null> {
   const { plan, W, H, fps, script, captionsOn } = p;
   const { dirs, starts, durations, total, dissolve: DISSOLVE } = plan;
 
+  // Town meshes depend only on environment, weather and time of day, so the
+  // same static town is reused across every matching scene and chunk.
   const townCache = new Map<string, Town>();
-  const townFor = (dir: BeatDirection, i: number) => {
-    const key = `${dir.variant}|${dir.night ? 1 : 0}|${dir.rain > 0.4 ? 1 : 0}|${i}`;
+  const townFor = (dir: BeatDirection) => {
+    const key = `${dir.variant}|${dir.night ? 1 : 0}|${dir.rain > 0.4 ? 1 : 0}`;
     let town = townCache.get(key);
     if (!town) {
-      town = buildTownCached({ variant: dir.variant, night: dir.night, seed: 101 + i * 37, rain: dir.rain > 0.4 });
+      town = buildTownCached({ variant: dir.variant, night: dir.night, seed: 101, rain: dir.rain > 0.4 });
       townCache.set(key, town);
     }
     return town;
@@ -350,6 +385,7 @@ async function renderFrameRange(p: {
   const rangeFrames = Math.max(1, p.end - p.start);
 
   for (let f = p.start; f < p.end; f++) {
+    if (p.cancelled?.()) throw new JobCancelledError();
     const t = f / fps;
     let i = starts.length - 1;
     for (let s = 0; s < starts.length; s++) {
@@ -359,7 +395,7 @@ async function renderFrameRange(p: {
     const dur = durations[i];
     const p01 = Math.min(1, Math.max(0, (t - starts[i]) / dur));
     const fade = Math.min(1, t / 0.45, Math.max(0, (total - t) / 0.7));
-    const town = townFor(dir, i);
+    const town = townFor(dir);
     await renderFrameInto({
       target: frameA,
       direction: dir,
@@ -382,7 +418,7 @@ async function renderFrameRange(p: {
         direction: next,
         p: pNext,
         clock: t,
-        town: townFor(next, i + 1),
+        town: townFor(next),
         cast: plan.cast,
         captionsOn,
         fade,
@@ -499,11 +535,6 @@ export async function renderTownChunk(
   return { file: job.outFile, thumb, frames: end - start };
 }
 
-/** ffmpeg path helper, kept local so the worker imports one module. */
-function awaitPath() {
-  return ffmpegPath();
-}
-
 export function townRenderJobs(frameCount: number): number {
   const envJobs = parseInt(process.env.TOWN_RENDER_JOBS || "", 10);
   const cpus = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
@@ -522,42 +553,63 @@ async function renderSingle(
   const H = opts.height;
   const fps = opts.fps ?? 60;
   const thumbFrame = Math.round(fps * 1.2);
+  const outDir = path.dirname(opts.outFile);
+  await fs.mkdir(outDir, { recursive: true });
+  const workDir = await fs.mkdtemp(path.join(outDir, ".townsingle-"));
+  const poller = cancelPoller(opts.isCancelled);
+  let proc: ChildProcess | null = null;
+  let encoderTimer: NodeJS.Timeout | null = null;
+  let timedOut = false;
 
-  await fs.mkdir(path.dirname(opts.outFile), { recursive: true });
-  // Soundtrack is written first; it is short compared with the frame render.
-  const audio = buildSoundtrack(plan.audioOptions);
-  const tmpAudio = `${opts.outFile}.audio.wav`;
-  await fs.writeFile(tmpAudio, audio);
-
-  const codec = await videoCodecArgs();
-  const args = [
-    "-y",
-    "-f", "rawvideo",
-    "-pix_fmt", "rgb24",
-    "-s", `${W}x${H}`,
-    "-r", String(fps),
-    "-i", "pipe:0",
-    "-i", tmpAudio,
-    ...codec,
-    "-c:a", "aac",
-    "-b:a", "160k",
-    "-shortest",
-    "-movflags", "+faststart",
-    opts.outFile,
-  ];
-  const proc = spawn(awaitPath(), args, { stdio: ["pipe", "ignore", "pipe"] });
-  let stderr = "";
-  proc.stderr?.on("data", (d) => {
-    stderr += String(d);
-    if (stderr.length > 8000) stderr = stderr.slice(-4000);
-  });
-  const done = new Promise<number>((resolve, reject) => {
-    proc.on("error", reject);
-    proc.on("close", (code) => resolve(code ?? 1));
-  });
-
-  let thumb: string | null = null;
   try {
+    // Soundtrack and voiceover are prepared first, then muxed into the MP4.
+    const soundtrack = buildSoundtrack(plan.audioOptions);
+    const audioFile = await writeStoryAudio({
+      soundtrack,
+      script: opts.script,
+      starts: plan.starts,
+      total: plan.total,
+      voiceId: opts.voice,
+      workDir,
+    });
+
+    const codec = await videoCodecArgs();
+    const args = [
+      "-y",
+      "-f", "rawvideo",
+      "-pix_fmt", "rgb24",
+      "-s", `${W}x${H}`,
+      "-r", String(fps),
+      "-i", "pipe:0",
+      "-i", audioFile,
+      ...codec,
+      "-c:a", "aac",
+      "-b:a", "160k",
+      "-shortest",
+      "-movflags", "+faststart",
+      opts.outFile,
+    ];
+    proc = spawn(ffmpegPath(), args, { stdio: ["pipe", "ignore", "pipe"] });
+    const activeProc = proc;
+    encoderTimer = setTimeout(() => {
+      timedOut = true;
+      try {
+        activeProc.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }, renderTimeoutMs(plan.total));
+    let stderr = "";
+    proc.stderr?.on("data", (d) => {
+      stderr += String(d);
+      if (stderr.length > 8000) stderr = stderr.slice(-4000);
+    });
+    const done = new Promise<number>((resolve, reject) => {
+      proc?.on("error", reject);
+      proc?.on("close", (code) => resolve(code ?? 1));
+    });
+
+    let thumb: string | null = null;
     thumb = await renderFrameRange({
       plan,
       W,
@@ -577,32 +629,40 @@ async function renderSingle(
           15 + Math.round((75 * doneFrames) / plan.frames),
         );
       },
+      cancelled: poller.isCancelled,
     });
+
+    await new Promise<void>((resolve) => proc?.stdin?.end(() => resolve()));
+    const code = await done;
+    if (poller.isCancelled()) throw new JobCancelledError();
+    if (code !== 0) {
+      const tail = stderr.split("\n").filter(Boolean).slice(-8).join("\n");
+      throw new Error(`Video encoder failed${timedOut ? " (render timeout)" : ""}: ${tail || code}`);
+    }
+    const stat = await fs.stat(opts.outFile);
+    if (!stat.size) throw new Error("Rendered file is empty");
+
+    return {
+      filePath: opts.outFile,
+      thumbPath: thumb,
+      durationSec: plan.total,
+      frames: plan.frames,
+      fps,
+      scenes: plan.dirs.length,
+      engine: "builtin-town3d-v2",
+    };
   } catch (e) {
-    proc.kill();
-    await fs.unlink(tmpAudio).catch(() => undefined);
+    try {
+      proc?.kill("SIGKILL");
+    } catch {
+      /* already gone */
+    }
     throw e;
+  } finally {
+    poller.stop();
+    if (encoderTimer) clearTimeout(encoderTimer);
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
-
-  await new Promise<void>((resolve) => proc.stdin?.end(() => resolve()));
-  const code = await done;
-  await fs.unlink(tmpAudio).catch(() => undefined);
-  if (code !== 0) {
-    const tail = stderr.split("\n").slice(-6).join("\n");
-    throw new Error(`Video encoder failed: ${tail || code}`);
-  }
-  const stat = await fs.stat(opts.outFile);
-  if (!stat.size) throw new Error("Rendered file is empty");
-
-  return {
-    filePath: opts.outFile,
-    thumbPath: thumb,
-    durationSec: plan.total,
-    frames: plan.frames,
-    fps,
-    scenes: plan.dirs.length,
-    engine: "builtin-town3d-v2",
-  };
 }
 
 async function renderParallel(
@@ -617,7 +677,6 @@ async function renderParallel(
   const outDir = path.dirname(opts.outFile);
   await fs.mkdir(outDir, { recursive: true });
   const workDir = await fs.mkdtemp(path.join(outDir, ".townchunks-"));
-  const tmpAudio = path.join(workDir, "audio.wav");
   const thumbFrame = Math.round(fps * 1.2);
 
   const ranges: { start: number; end: number }[] = [];
@@ -632,7 +691,9 @@ async function renderParallel(
 
   const __p0 = Date.now();
   const children: ChildProcess[] = [];
-  const cleanup = async () => {
+  const poller = cancelPoller(opts.isCancelled);
+  let fatalError: Error | null = null;
+  const killChildren = () => {
     for (const c of children) {
       if (c.exitCode === null && !c.killed) {
         try {
@@ -642,17 +703,28 @@ async function renderParallel(
         }
       }
     }
+  };
+  const cleanup = async () => {
+    poller.stop();
+    killChildren();
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   };
 
   try {
-    // Soundtrack and captions are prepared here while the chunks render.
-    const audioPromise = new Promise<void>((resolve, reject) => {
+    // Soundtrack, narration and captions are prepared while the chunks render.
+    const audioPromise = new Promise<string>((resolve, reject) => {
       setImmediate(async () => {
         try {
-          const audio = buildSoundtrack(plan.audioOptions);
-          await fs.writeFile(tmpAudio, audio);
-          resolve();
+          const soundtrack = buildSoundtrack(plan.audioOptions);
+          const audioFile = await writeStoryAudio({
+            soundtrack,
+            script: opts.script,
+            starts: plan.starts,
+            total: plan.total,
+            voiceId: opts.voice,
+            workDir,
+          });
+          resolve(audioFile);
         } catch (e) {
           reject(e);
         }
@@ -671,6 +743,13 @@ async function renderParallel(
     const chunkTotal = ranges.map((r) => r.end - r.start);
     let lastReport = 0;
     let maxDone = 0;
+
+    const sendReport = (stage: string, percent: number) => {
+      Promise.resolve(report(stage, percent)).catch((e) => {
+        fatalError = e instanceof Error ? e : new Error(String(e));
+        killChildren();
+      });
+    };
 
     const chunkFiles = ranges.map((r, idx) => path.join(workDir, `chunk-${String(idx).padStart(2, "0")}.mp4`));
     const childDone = ranges.map(async (range, idx) => {
@@ -705,6 +784,7 @@ async function renderParallel(
       });
       child.on("message", (msg: { type?: string; done?: number }) => {
         if (msg?.type !== "progress" || typeof msg.done !== "number") return;
+        if (poller.isCancelled() || fatalError) return;
         lastSent = msg.done;
         chunkDone[idx] = msg.done;
         const totalDone = chunkDone.reduce((a, b) => a + b, 0);
@@ -713,7 +793,7 @@ async function renderParallel(
         if (now - lastReport >= 1200) {
           lastReport = now;
           const sceneIdx = sceneAtFrame(plan, fps, maxDone);
-          void report(
+          sendReport(
             `Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`,
             15 + Math.round((75 * maxDone) / plan.frames),
           );
@@ -724,7 +804,7 @@ async function renderParallel(
         child.on("exit", (c) => resolve(c ?? 1));
       });
       if (code !== 0) {
-        const tail = stderr.split("\n").filter(Boolean).slice(-4).join("\n");
+        const tail = stderr.split("\n").filter(Boolean).slice(-8).join("\n");
         throw new Error(`Chunk ${idx + 1}/${jobs} failed (${lastSent}/${chunkTotal[idx]} frames, exit ${code}): ${tail}`);
       }
       chunkDone[idx] = chunkTotal[idx];
@@ -732,12 +812,21 @@ async function renderParallel(
       if (!stat || !stat.size) throw new Error(`Chunk ${idx + 1}/${jobs} left no file`);
     });
 
-    await Promise.all([Promise.all(childDone), audioPromise, captionPromise]);
+    try {
+      await Promise.all([Promise.all(childDone), audioPromise, captionPromise]);
+    } catch (e) {
+      if (poller.isCancelled()) throw new JobCancelledError();
+      if (fatalError) throw fatalError;
+      throw e;
+    }
+    if (poller.isCancelled()) throw new JobCancelledError();
+    if (fatalError) throw fatalError;
+    const audioFile = await audioPromise;
     if (process.env.TOWN_RENDER_TIMING) console.error(`[parent] chunks+audio+captions done in ${Date.now() - __p0}ms`);
     const sceneIdx = sceneAtFrame(plan, fps, plan.frames - 1);
     await report(`Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`, 90);
 
-    // Stitch step: join the encoded chunks and add the soundtrack.
+    // Stitch step: join the encoded chunks and add the soundtrack + narration.
     const listFile = path.join(workDir, "list.txt");
     await fs.writeFile(listFile, chunkFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"));
     await ffmpeg(
@@ -746,17 +835,19 @@ async function renderParallel(
         "-f", "concat",
         "-safe", "0",
         "-i", listFile,
-        "-i", tmpAudio,
+        "-i", audioFile,
         "-map", "0:v:0",
         "-map", "1:a:0",
         "-c:v", "copy",
         "-c:a", "aac",
-        "-b:a", "160k",
+        "-b:a",
+        "160k",
         "-shortest",
-        "-movflags", "+faststart",
+        "-movflags",
+        "+faststart",
         opts.outFile,
       ],
-      300000,
+      renderTimeoutMs(plan.total),
     );
     if (process.env.TOWN_RENDER_TIMING) console.error(`[parent] stitched in ${Date.now() - __p0}ms`);
     const stat = await fs.stat(opts.outFile).catch(() => null);
@@ -782,22 +873,35 @@ async function renderParallel(
   }
 }
 
-export async function renderTownMovie(opts: TownMovieOptions): Promise<TownMovieResult> {
-  const fps = opts.fps ?? 60;
+export async function renderTownMovie(input: TownMovieOptions): Promise<TownMovieResult> {
+  const fps = input.fps ?? 60;
+  // Strip raw stage tags from captions before they are drawn or spoken.
+  const opts: TownMovieOptions = { ...input, script: sanitizeScript(input.script) };
   const plan = buildPlan({ script: opts.script, cast: opts.cast, fps });
-  const report = async (stage: string, percent: number) => opts.progress?.(stage, percent);
+  let highest = 0;
+  const report = async (stage: string, percent: number) => {
+    highest = Math.max(highest, Math.min(100, Math.round(percent)));
+    await opts.progress?.(stage, highest);
+  };
   const jobs = townRenderJobs(plan.frames);
 
   if (jobs > 1) {
     try {
       return await renderParallel(opts, plan, jobs, report);
     } catch (e) {
+      if (isJobCancelled(e)) throw e;
       // Parallel path is an accelerator only. Fall back to one process so the
       // video still finishes. Never log secrets; the error is short.
-      console.warn("[town3d] parallel render failed, using single process:", e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      console.warn("[town3d] parallel render failed, using single process:", message);
+      await Promise.resolve(opts.onWarning?.(`Parallel 3D render failed; using single process: ${message}`)).catch(() => undefined);
     }
   }
-  return renderSingle(opts, plan, report);
+  const fallbackReport = async (stage: string, percent: number) => {
+    const label = jobs > 1 ? stage.replace(/^Rendering 3D scene/, "Finishing 3D render · scene") : stage;
+    await report(label, percent);
+  };
+  return renderSingle(opts, plan, fallbackReport);
 }
 
 export { sceneDurations };

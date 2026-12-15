@@ -9,12 +9,13 @@ import { safeName, STORAGE, ensureDirs, ffmpeg } from "./media";
 import { falConfigured, falSubmit, falPoll, downloadTo } from "./fal";
 import { logError } from "../ratelimit";
 import { aspectSize } from "../presets";
+import { isJobCancelled, JobCancelledError } from "./cancel";
 
 export async function processVideo(videoId: string) {
   // Atomic claim so the web process and the background worker never render the same video twice.
   const claim = await db.video.updateMany({
     where: { id: videoId, status: "QUEUED" },
-    data: { status: "PROCESSING", progress: 3, stage: "Starting", startedAt: new Date(), error: null },
+    data: { status: "PROCESSING", progress: 3, stage: "Starting", startedAt: new Date(), heartbeatAt: new Date(), error: null },
   });
   if (claim.count === 0) return;
   const video = await db.video.findUnique({ where: { id: videoId } });
@@ -30,8 +31,26 @@ export async function processVideo(videoId: string) {
     roles = {};
   }
   const hookCaptions = Boolean((video as { hookCaptions?: boolean }).hookCaptions);
+  let lastPercent = 3;
+  let lastStage = "Starting";
+  // Progress never moves backwards for one job. If the user cancels the video,
+  // the conditional update fails and the render stops with JobCancelledError.
   const progress = async (stage: string, percent: number) => {
-    await db.video.update({ where: { id: videoId }, data: { stage, progress: Math.min(99, percent) } });
+    lastStage = stage;
+    const next = Math.max(lastPercent, Math.min(99, Math.round(percent)));
+    lastPercent = next;
+    const updated = await db.video.updateMany({
+      where: { id: videoId, status: "PROCESSING" },
+      data: { stage, progress: next, heartbeatAt: new Date() },
+    });
+    if (updated.count === 0) throw new JobCancelledError();
+  };
+  const isCancelled = async () => {
+    const row = await db.video.findUnique({ where: { id: videoId }, select: { status: true } });
+    return !row || row.status !== "PROCESSING";
+  };
+  const onWarning = async (message: string) => {
+    await logError("Render worker warning", { videoId, stage: lastStage, message: message.slice(0, 3500) });
   };
 
   try {
@@ -95,9 +114,11 @@ export async function processVideo(videoId: string) {
           castIds: cast.map((c) => c.id),
           outFile,
           progress,
+          isCancelled,
+          onWarning,
         });
-        await db.video.update({
-          where: { id: videoId },
+        const done = await db.video.updateMany({
+          where: { id: videoId, status: "PROCESSING" },
           data: {
             status: "COMPLETED", progress: 100, stage: "Ready", completedAt: new Date(),
             filePath: `/media/videos/${path.basename(outFile)}`,
@@ -106,6 +127,7 @@ export async function processVideo(videoId: string) {
             title: script.title,
           },
         });
+        if (!done.count) return;
         await notify(video.userId, videoId, script.title);
         return;
       } catch (e) {
@@ -124,10 +146,12 @@ export async function processVideo(videoId: string) {
       captions: hookCaptions,
       outFile,
       progress,
+      isCancelled,
+      onWarning,
     });
 
-    await db.video.update({
-      where: { id: videoId },
+    const done = await db.video.updateMany({
+      where: { id: videoId, status: "PROCESSING" },
       data: {
         status: "COMPLETED",
         progress: 100,
@@ -140,13 +164,27 @@ export async function processVideo(videoId: string) {
         costCents: parseInt(settings["gen.costPerVideoCents"] || "18", 10),
       },
     });
+    if (!done.count) return;
     await notify(video.userId, videoId, script.title);
   } catch (e) {
+    if (isJobCancelled(e)) {
+      // The cancel endpoint already marked this video CANCELLED. Clean up any
+      // job that was cancelled by a status change without a final stage.
+      await db.video.updateMany({
+        where: { id: videoId, status: "PROCESSING" },
+        data: { status: "CANCELLED", stage: "Cancelled", error: "Job cancelled by user.", completedAt: new Date() },
+      });
+      return;
+    }
     const message = e instanceof Error ? e.message : String(e);
-    await logError("Video generation failed", { videoId, message });
-    await db.video.update({
-      where: { id: videoId },
-      data: { status: "FAILED", error: message.length > 500 ? `${message.slice(0, 140)}\n...\n${message.slice(-340)}` : message, stage: "Failed", progress: 100 },
+    const stack = e instanceof Error ? e.stack : undefined;
+    // Log the exact worker error and the scene/stage that failed for the owner.
+    await logError("Video generation failed", { videoId, stage: lastStage, message, stack: stack?.slice(0, 1500) });
+    const full = `${lastStage}: ${message}`;
+    const shown = full.length > 500 ? `${full.slice(0, 140)}\n...\n${full.slice(-340)}` : full;
+    await db.video.updateMany({
+      where: { id: videoId, status: "PROCESSING" },
+      data: { status: "FAILED", error: shown, stage: "Failed", progress: 100, completedAt: new Date() },
     });
   }
 }

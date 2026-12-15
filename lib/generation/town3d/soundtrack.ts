@@ -32,7 +32,7 @@ const PROGRESSION = [A_MINOR, F_MAJOR, C_MAJOR, G_MAJOR];
 
 export function buildSoundtrack(opts: SoundtrackOptions): Buffer {
   const sr = 44100;
-  const dur = Math.max(4, Math.min(180, opts.durationSec));
+  const dur = Math.max(4, Math.min(900, opts.durationSec));
   const total = Math.floor(dur * sr);
   const buf = new Float32Array(total);
   const rnd = mulberry(opts.seed ?? 17);

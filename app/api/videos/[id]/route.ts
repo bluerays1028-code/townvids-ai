@@ -63,6 +63,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   const action = body.action;
 
   if (action === "retry" || action === "regenerate") {
+    // Never restart an active job. Two workers would fight over the same video
+    // and the progress bar would jump back to 0%.
+    if (["QUEUED", "PROCESSING"].includes(v.status)) {
+      return NextResponse.json({ error: "This video is already rendering. Cancel it first to start a new job." }, { status: 409 });
+    }
     try {
       await checkQuota(user.id, { durationSec: v.durationSec });
     } catch (e) {
@@ -71,16 +76,29 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (v.filePath) {
       await fs.unlink(path.join(STORAGE, "videos", path.basename(v.filePath))).catch(() => {});
     }
-    await db.video.update({
-      where: { id },
+    const reset = await db.video.updateMany({
+      where: { id, status: v.status },
       data: {
-        status: "QUEUED", progress: 0, stage: "Queued", error: null, filePath: null, thumbPath: null,
+        status: "QUEUED", progress: 0, stage: "Queued", error: null, filePath: null, thumbPath: null, subtitlePath: null,
         prompt: action === "regenerate" && body.prompt ? String(body.prompt).slice(0, 1200) : v.prompt,
-        createdAt: new Date(),
+        completedAt: null, startedAt: null, heartbeatAt: null, createdAt: new Date(),
       },
     });
+    if (!reset.count) return NextResponse.json({ error: "This job changed while you clicked. Please try again." }, { status: 409 });
     await kickIfNoWorker([id]);
     return NextResponse.json({ ok: true });
+  }
+
+  if (action === "cancel") {
+    if (!["QUEUED", "PROCESSING"].includes(v.status)) {
+      return NextResponse.json({ error: "This video is not running." }, { status: 400 });
+    }
+    const cancelled = await db.video.updateMany({
+      where: { id, status: { in: ["QUEUED", "PROCESSING"] } },
+      data: { status: "CANCELLED", stage: "Cancelled", error: "Job cancelled by user.", completedAt: new Date() },
+    });
+    if (!cancelled.count) return NextResponse.json({ error: "This video just finished. Refresh to see it." }, { status: 409 });
+    return NextResponse.json({ ok: true, status: "CANCELLED" });
   }
 
   return NextResponse.json({ error: "Unknown action." }, { status: 400 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Users, Video, Settings2, KeyRound, ScrollText, LayoutDashboard, Shield, Plus, Trash2, RefreshCw, Save, Zap, Copy, Check } from "lucide-react";
+import { Users, Video, Settings2, KeyRound, ScrollText, LayoutDashboard, Shield, Plus, Trash2, RefreshCw, Save, Zap, Copy, Check, XCircle } from "lucide-react";
 
 type Stats = {
   users: number; todayUsers: number; videos: number; todayVideos: number; completed: number; failed: number;
@@ -183,7 +183,7 @@ export function AdminClient({ email }: { email: string }) {
               {errors.map((e) => (
                 <div key={e.id} className="rounded-lg border border-white/10 bg-black/30 p-2.5 text-xs">
                   <p className="text-red-300">{e.message}</p>
-                  <p className="mt-1 truncate font-mono text-[0.65rem] text-white/30">{e.meta}</p>
+                  <p className="mt-1 whitespace-pre-wrap break-all font-mono text-[0.65rem] text-white/40">{e.meta}</p>
                 </div>
               ))}
             </div>
@@ -262,7 +262,11 @@ export function AdminClient({ email }: { email: string }) {
                   <td className="p-3 text-xs text-white/40">{new Date(v.createdAt).toLocaleString()}</td>
                   <td className="p-3">
                     <div className="flex gap-1">
-                      <button onClick={() => post({ action: "video-retry", videoId: v.id }).then(() => load("videos"))} className="btn btn-ghost !px-2 !py-1 !text-[0.65rem]"><RefreshCw size={12} /></button>
+                      {["QUEUED", "PROCESSING"].includes(v.status) ? (
+                        <button onClick={() => post({ action: "video-cancel", videoId: v.id }).then(() => load("videos"))} className="btn btn-danger !px-2 !py-1 !text-[0.65rem]" title="Cancel / Reset Job"><XCircle size={12} /></button>
+                      ) : (
+                        <button onClick={() => post({ action: "video-retry", videoId: v.id }).then(() => load("videos"))} className="btn btn-ghost !px-2 !py-1 !text-[0.65rem]" title="Retry"><RefreshCw size={12} /></button>
+                      )}
                       <button onClick={() => { if (confirm("Delete this video?")) post({ action: "video-delete", videoId: v.id }).then(() => load("videos")); }} className="btn btn-danger !px-2 !py-1 !text-[0.65rem]"><Trash2 size={12} /></button>
                     </div>
                   </td>

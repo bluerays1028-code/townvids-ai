@@ -1,5 +1,5 @@
 export const STYLES = [
-  { id: "inthistown", label: "In This Town (Viral Edit)", hint: "Silent 3D cinematic story: flashback, betrayal, rain, regret" },
+  { id: "inthistown", label: "In This Town (Viral Edit)", hint: "3D cinematic story: flashback, betrayal, rain, regret" },
   { id: "comedy", label: "Funny", hint: "Jokes, silly NPCs, punchlines" },
   { id: "drama", label: "Drama", hint: "Family fights, secrets, betrayal" },
   { id: "richpoor", label: "Rich vs Poor", hint: "Rags to riches, class contrast" },
@@ -61,7 +61,20 @@ export const ASPECTS = [
   { id: "1:1", label: "Square 1:1", size: "900x900" },
 ] as const;
 
-export const DURATIONS = [15, 30, 45, 60, 90];
+export const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 300] as const;
+
+/** One scene for each 5-8 seconds of video (about 7 seconds per scene). */
+export function targetSceneCount(durationSec: number): number {
+  const d = Math.max(15, Math.min(300, Number(durationSec) || 30));
+  return Math.max(3, Math.round(d / 7));
+}
+
+export function durationLabel(seconds: number): string {
+  if (seconds === 120) return "120s (2m)";
+  if (seconds === 180) return "180s (3m)";
+  if (seconds === 300) return "300s (5m)";
+  return `${seconds}s`;
+}
 
 export const PLATFORMS = [
   { id: "YOUTUBE", label: "YouTube / Shorts" },

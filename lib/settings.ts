@@ -30,7 +30,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   "features.pricing": "true",
   "features.signups": "true",
   "features.storyIdeas": "true",
-  "gen.defaultEngine": "auto",
+  "gen.defaultEngine": "builtin",
   "gen.falModel": "fal-ai/kling-video/v1.6/standard/text-to-video",
   "gen.falKey": "",
   "gen.openaiKey": "",

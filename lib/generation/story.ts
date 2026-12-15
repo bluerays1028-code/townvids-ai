@@ -2,6 +2,7 @@ import { character, environmentOf, type Cast } from "./cast";
 import { generateInThisTown } from "./intown";
 import type { CameraPresetId } from "./town3d/cinema";
 import type { FaceId } from "./town3d/avatar";
+import { targetSceneCount } from "../presets";
 
 export type Line = { speaker: string; speakerId: string; text: string; emotion?: string };
 export type Scene = {
@@ -214,10 +215,11 @@ export async function generateScript(opts: {
 }
 
 async function generateWithLLM(opts: Parameters<typeof generateScript>[0]): Promise<Script> {
+  const sceneCount = targetSceneCount(opts.durationSec);
   const cast = opts.cast.map((c) => `${c.name} (${c.trait})`).join(", ") || "Cody, Mia, Officer Dan";
   const sys = `You write short vertical videos about a blocky Roblox-style town. Return STRICT JSON only:
 {"title":"","logline":"","hook":"","hashtags":["#"],"description":"","scenes":[{"heading":"","location":"","environment":"${opts.environment}","timeOfDay":"day|sunset|night","camera":"wide|close|pan-left|pan-right|zoom","cast":["name"],"lines":[{"speaker":"","speakerId":"","text":"","emotion":""}]}]}
-Rules: 4-6 scenes. Each line is spoken dialogue, 6-16 words, natural and punchy. Use only these speakers: ${cast}. Keep total spoken words under ${Math.round(opts.durationSec * 2.6)}. Make it original, dramatic and addictive.`;
+Rules: write exactly ${sceneCount} scenes (one scene for every 5-8 seconds). Each line is spoken dialogue, 6-16 words, natural and punchy. Do not use stage directions or square-bracket tags. Use only these speakers: ${cast}. Keep total spoken words under ${Math.round(opts.durationSec * 2.6)}. Make it original, dramatic and addictive.`;
   const base = opts.baseUrl || "https://api.openai.com/v1";
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
@@ -235,20 +237,25 @@ Rules: 4-6 scenes. Each line is spoken dialogue, 6-16 words, natural and punchy.
   if (!res.ok) throw new Error(`LLM ${res.status}`);
   const data = await res.json();
   const parsed = JSON.parse(data.choices?.[0]?.message?.content ?? "{}");
-  const scenes: Scene[] = (parsed.scenes || []).map((s: any, i: number) => ({
-    index: i,
-    heading: s.heading || `Scene ${i + 1}`,
-    location: s.location || "Town",
-    environment: s.environment || opts.environment,
-    timeOfDay: s.timeOfDay || "day",
-    camera: s.camera || "wide",
-    cast: Array.isArray(s.cast) && s.cast.length ? s.cast : opts.cast.map((c) => c.name),
-    sfx: s.sfx,
-    lines: (s.lines || []).map((l: any) => {
-      const found = opts.cast.find((c) => c.name === l.speaker) || opts.cast[0];
-      return { speaker: l.speaker || found?.name || "Cody", speakerId: found?.id || "cody", text: String(l.text || ""), emotion: l.emotion };
-    }),
-  }));
+  const rawScenes: any[] = Array.isArray(parsed.scenes) ? parsed.scenes : [];
+  const scenes: Scene[] = Array.from({ length: sceneCount }, (_, i) => {
+    const s = rawScenes[i % rawScenes.length] || {};
+    return {
+      index: i,
+      heading: s.heading || `Scene ${i + 1}`,
+      location: s.location || "Town",
+      environment: s.environment || opts.environment,
+      timeOfDay: s.timeOfDay || "day",
+      camera: s.camera || "wide",
+      cast: Array.isArray(s.cast) && s.cast.length ? s.cast : opts.cast.map((c) => c.name),
+      sfx: s.sfx,
+      durationSec: opts.durationSec / sceneCount,
+      lines: (s.lines || []).map((l: any) => {
+        const found = opts.cast.find((c) => c.name === l.speaker) || opts.cast[0];
+        return { speaker: l.speaker || found?.name || "Cody", speakerId: found?.id || "cody", text: String(l.text || ""), emotion: l.emotion };
+      }),
+    };
+  });
   if (!scenes.length) throw new Error("LLM returned no scenes");
   return {
     title: parsed.title || "Untitled Town Story",
@@ -267,7 +274,7 @@ export function builtinScript(opts: Parameters<typeof generateScript>[0]): Scrip
   const beats = BEATS[style];
   const cast: Cast[] = opts.cast.length ? opts.cast : [character("cody"), character("mia"), character("officer")];
   const lines = STYLE_LINES[style];
-  const sceneCount = Math.max(3, Math.min(beats.length, Math.round(opts.durationSec / 9) + 1));
+  const sceneCount = targetSceneCount(opts.durationSec);
   const scenes: Scene[] = [];
   const subject = opts.prompt.replace(/[.!?]+$/, "").trim();
   const envLabelName = environmentOf(opts.environment).label;

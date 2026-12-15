@@ -1,9 +1,11 @@
 import fs from "fs/promises";
 import path from "path";
 import sharp from "sharp";
-import { ffmpeg, probeDuration, synthSpeech, voiceFor, ensureDirs, STORAGE } from "./media";
+import { ffmpeg, hasAudioStream, probeDuration, renderTimeoutMs, synthSpeech, voiceFor, ensureDirs, STORAGE } from "./media";
 import { renderSceneFrame } from "./scenes";
-import type { Script } from "./story";
+import type { Line, Script } from "./story";
+import { sanitizeScript } from "./text";
+import { frameConcurrency, mapLimit, ttsConcurrency } from "./parallel";
 import { castLookMap } from "./scenes";
 import { measureText, textSvg, wrap } from "./pixelfont";
 import { resolveCast } from "./cast";
@@ -84,14 +86,20 @@ export async function renderVideo(opts: {
   outFile: string;
   progress?: Progress;
   onScriptUpdate?: (s: Script) => Promise<void> | void;
+  /** Receives worker warnings/errors so the pipeline can log them for the owner. */
+  onWarning?: (message: string) => Promise<void> | void;
+  /** Returns true when the user cancelled the video. */
+  isCancelled?: () => Promise<boolean> | boolean;
 }): Promise<RenderResult> {
   await ensureDirs();
+  // Strip raw stage/scene bracket tags before TTS, captions and SRT output.
+  const script = sanitizeScript(opts.script);
   const [wStr, hStr] = aspectSize(opts.aspectRatio).split("x");
   const W = parseInt(wStr, 10);
   const H = parseInt(hStr, 10);
 
-  // Silent cinematic edits use the 3D town renderer: no TTS, no subtitles,
-  // optional short hook captions, built-in soundtrack.
+  // The 3D town renderer is used for In This Town and for silent edits. It
+  // always has an audio track, and it adds TTS narration unless voice is silent.
   if (opts.voice === "silent" || opts.style === "inthistown") {
     const base = path.basename(opts.outFile, ".mp4");
     const thumb = path.join(STORAGE, "thumbs", `${base}.jpg`);
@@ -100,7 +108,7 @@ export async function renderVideo(opts: {
       return { spec: { color: c.color, look: c.look, role }, name: c.name, role };
     });
     const rendered = await renderTownMovie({
-      script: opts.script,
+      script,
       cast,
       width: W,
       height: H,
@@ -108,13 +116,19 @@ export async function renderVideo(opts: {
       outFile: opts.outFile,
       thumbFile: thumb,
       captions: opts.captions,
+      voice: opts.voice,
+      onWarning: opts.onWarning,
+      isCancelled: opts.isCancelled,
       progress: async (stage, percent) => {
         await opts.progress?.(stage, Math.round(10 + percent * 0.84));
       },
     });
-    const durations = sceneDurations(opts.script);
+    if (!(await hasAudioStream(rendered.filePath))) {
+      throw new Error("3D render finished without an audio stream");
+    }
+    const durations = sceneDurations(script);
     let cursor = 0;
-    const cues = opts.script.scenes
+    const cues = script.scenes
       .map((scene, i) => {
         const start = cursor;
         cursor += durations[i] ?? 3;
@@ -146,61 +160,96 @@ export async function renderVideo(opts: {
 
   await report("Writing voices", 12);
   type TimedLine = { start: number; end: number; text: string; speaker: string };
+  type VoiceJob = { sceneIndex: number; li: number; line: Line; file: string; voice: ReturnType<typeof voiceFor>; dur: number };
   const timed: TimedLine[] = [];
   const sceneTimings: { scene: number; start: number; dur: number; lines: TimedLine[] }[] = [];
   const files: string[] = [];
-  let cursor = 0.8;
-  const intro = 0.5;
 
-  for (const scene of opts.script.scenes) {
-    const sceneStart = cursor;
-    const sceneLines: TimedLine[] = [];
+  // Create all TTS clips in parallel, then place them on the timeline in order.
+  const voiceJobs: VoiceJob[] = [];
+  for (const scene of script.scenes) {
     for (let li = 0; li < scene.lines.length; li++) {
       const line = scene.lines[li];
       const castMatch = cast.find((c) => c.name === line.speaker || c.id === line.speakerId);
-      const v = castMatch ? voiceFor(castMatch.look, narrator.voice) : narrator;
-      const file = path.join(work, `line-${scene.index}-${li}.mp3`);
+      voiceJobs.push({
+        sceneIndex: scene.index,
+        li,
+        line,
+        file: path.join(work, `line-${scene.index}-${li}.mp3`),
+        voice: castMatch ? voiceFor(castMatch.look, narrator.voice) : narrator,
+        dur: 0,
+      });
+    }
+  }
+  let voiced = 0;
+  const voiceProgressEvery = Math.max(1, Math.floor(voiceJobs.length / 8));
+  await mapLimit(voiceJobs, ttsConcurrency(), async (job) => {
+    const { line, file } = job;
+    try {
+      await synthSpeech(line.text, file, job.voice.voice, job.voice.pitch, job.voice.rate);
+    } catch (first) {
       try {
-        await synthSpeech(line.text, file, v.voice, v.pitch, v.rate);
-      } catch {
         await synthSpeech(line.text, file, narrator.voice, "+0Hz", "+0%");
+      } catch (second) {
+        const a = first instanceof Error ? first.message : String(first);
+        const b = second instanceof Error ? second.message : String(second);
+        throw new Error(`Voice failed for scene ${job.sceneIndex + 1}, line ${job.li + 1}: ${b || a}`);
       }
-      const dur = await probeDuration(file);
+    }
+    job.dur = await probeDuration(file);
+    voiced++;
+    if (voiced % voiceProgressEvery === 0 || voiced === voiceJobs.length) {
+      await report(
+        `Writing voices (${voiced}/${voiceJobs.length})`,
+        12 + Math.round((20 * voiced) / Math.max(1, voiceJobs.length)),
+      );
+    }
+  });
+
+  let cursor = 0.8;
+  for (const scene of script.scenes) {
+    const sceneStart = cursor;
+    const sceneLines: TimedLine[] = [];
+    const jobs = voiceJobs.filter((job) => job.sceneIndex === scene.index);
+    for (const job of jobs) {
+      if (!job.dur) continue;
       const start = cursor;
-      const end = start + dur;
-      sceneLines.push({ start, end, text: line.text, speaker: line.speaker });
-      timed.push({ start, end, text: line.text, speaker: line.speaker });
-      files.push(file);
+      const end = start + job.dur;
+      sceneLines.push({ start, end, text: job.line.text, speaker: job.line.speaker });
+      timed.push({ start, end, text: job.line.text, speaker: job.line.speaker });
+      files.push(job.file);
       cursor = end + 0.28;
     }
     const sceneEnd = cursor + 0.55;
     sceneTimings.push({ scene: scene.index, start: sceneStart, dur: Math.max(2.2, sceneEnd - sceneStart), lines: sceneLines });
     cursor = sceneEnd;
-    await report(`Voicing scene ${scene.index + 1}/${opts.script.scenes.length}`, 12 + Math.round((20 * (scene.index + 1)) / opts.script.scenes.length));
   }
-  const total = Math.min(180, cursor + 0.6);
+  const total = Math.min(900, cursor + 0.6);
 
   await report("Animating town scenes", 35);
   const segFiles: string[] = [];
-  const totalScenes = opts.script.scenes.length;
+  const totalScenes = script.scenes.length;
   for (let i = 0; i < totalScenes; i++) {
-    const scene = opts.script.scenes[i];
+    const scene = script.scenes[i];
     const timing = sceneTimings[i];
     const fps = timing.dur <= 30 ? 24 : timing.dur <= 60 ? 20 : 16;
     const frameCount = Math.max(2, Math.ceil(timing.dur * fps));
     const frameDir = path.join(work, `scene-${i}`);
     await fs.mkdir(frameDir, { recursive: true });
-    for (let f = 0; f < frameCount; f++) {
+    let framesDone = 0;
+    const frameProgressEvery = Math.max(1, Math.floor(frameCount / 6));
+    await mapLimit(Array.from({ length: frameCount }, (_, f) => f), frameConcurrency(), async (f) => {
       await renderSceneFrame({
         scene, width: W, height: H, castColors: colors, castLooks: looks,
         time: f / fps, progress: frameCount > 1 ? f / (frameCount - 1) : 1,
         outPath: path.join(frameDir, `f${String(f).padStart(4, "0")}.jpg`),
       });
-      if (f % 12 === 0) {
-        const done = 35 + (30 * (i + f / frameCount)) / totalScenes;
+      framesDone++;
+      if (framesDone % frameProgressEvery === 0 || framesDone === frameCount) {
+        const done = 35 + (30 * (i + framesDone / frameCount)) / totalScenes;
         await report(`Animating scene ${i + 1}/${totalScenes}`, Math.min(65, Math.round(done)));
       }
-    }
+    });
     const seg = path.join(work, `seg-${i}.mp4`);
     const fadeOut = Math.max(0, timing.dur - 0.18);
     const vf = `fade=t=in:st=0:d=0.15,fade=t=out:st=${fadeOut.toFixed(2)}:d=0.18,format=yuv420p`;
@@ -208,7 +257,7 @@ export async function renderVideo(opts: {
       "-y", "-framerate", String(fps), "-i", path.join(frameDir, "f%04d.jpg"),
       "-r", "24", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
       "-pix_fmt", "yuv420p", "-an", seg,
-    ]);
+    ], renderTimeoutMs(timing.dur));
     segFiles.push(seg);
     await report(`Scene ${i + 1}/${totalScenes} ready`, 35 + Math.round((30 * (i + 1)) / totalScenes));
   }
@@ -222,7 +271,7 @@ export async function renderVideo(opts: {
   // audio timeline
   const args: string[] = ["-y"];
   for (const f of files) args.push("-i", f);
-  args.push("-f", "lavfi", "-t", total.toFixed(2), "-i", `aevalsrc=exprs='${musicExpr(opts.script.scenes[0]?.timeOfDay === "night" ? "sad" : "warm")}':s=44100:d=${total.toFixed(2)}`);
+  args.push("-f", "lavfi", "-t", total.toFixed(2), "-i", `aevalsrc=exprs='${musicExpr(script.scenes[0]?.timeOfDay === "night" ? "sad" : "warm")}':s=44100:d=${total.toFixed(2)}`);
   const musicIdx = files.length;
   const filters: string[] = [];
   const mixInputs: string[] = [];
@@ -236,7 +285,7 @@ export async function renderVideo(opts: {
   mixInputs.push("[m]");
   // whoosh at scene starts
   let sfxIndex = -1;
-  if (opts.script.scenes.length > 1) {
+  if (script.scenes.length > 1) {
     args.push("-f", "lavfi", "-t", "0.45", "-i", "anoisesrc=d=0.45:c=pink:a=0.5");
     sfxIndex = files.length + 1;
     const cuts = sceneTimings.slice(1).map((s) => Math.round(s.start * 1000));
@@ -250,7 +299,7 @@ export async function renderVideo(opts: {
   filters.push(`${mixInputs.join("")}amix=inputs=${mixInputs.length}:normalize=0:duration=longest,alimiter=limit=0.95,aresample=44100[aout]`);
   const audioFile = path.join(work, "audio.m4a");
   args.push("-filter_complex", filters.join(";"), "-map", "[aout]", "-t", total.toFixed(2), "-c:a", "aac", "-b:a", "160k", audioFile);
-  await ffmpeg(args);
+  await ffmpeg(args, renderTimeoutMs(total));
 
   // subtitles: drawn with a Skia canvas (no system fonts needed), then overlaid
   await report("Burning subtitles", 84);
@@ -286,10 +335,13 @@ export async function renderVideo(opts: {
     });
     const audioIdx = subImages.length + 1;
     args.push("-filter_complex", filters.join(";"), "-map", `[${last}]`, "-map", `${audioIdx}:a:0`, ...encode);
-    await ffmpeg(args, 300000);
+    await ffmpeg(args, renderTimeoutMs(total));
   } catch {
     // A subtitle failure must never cost the user their video.
-    await ffmpeg(["-y", "-i", silent, "-i", audioFile, "-map", "0:v:0", "-map", "1:a:0", ...encode]);
+    await ffmpeg(["-y", "-i", silent, "-i", audioFile, "-map", "0:v:0", "-map", "1:a:0", ...encode], renderTimeoutMs(total));
+  }
+  if (!(await hasAudioStream(finalFile))) {
+    throw new Error("Rendered video has no audio stream");
   }
 
   await report("Creating thumbnail", 94);

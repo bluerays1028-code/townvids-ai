@@ -44,10 +44,10 @@ model Video {
   characters   String    @default("[]")
   durationSec  Int       @default(30)
   aspectRatio  String    @default("9:16")
-  voice        String    @default("silent")
+  voice        String    @default("narrator")
   roles        String    @default("{}")
-  hookCaptions Boolean   @default(false)
-  engine       String    @default("auto")
+  hookCaptions Boolean   @default(true)
+  engine       String    @default("builtin")
   status       String    @default("QUEUED")
   progress     Int       @default(0)
   stage        String    @default("Queued")
@@ -61,6 +61,7 @@ model Video {
   attempts     Int       @default(0)
   createdAt    DateTime  @default(now())
   startedAt    DateTime?
+  heartbeatAt  DateTime?
   completedAt  DateTime?
   afkId        String?
   afk          AfkCampaign? @relation(fields: [afkId], references: [id], onDelete: SetNull)

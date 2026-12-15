@@ -139,8 +139,30 @@ export async function POST(req: Request) {
   }
 
   if (action === "video-retry") {
-    await db.video.update({ where: { id: String(body.videoId) }, data: { status: "QUEUED", progress: 0, stage: "Queued", error: null } });
-    await kickIfNoWorker([String(body.videoId)]);
+    const target = await db.video.findUnique({ where: { id: String(body.videoId) } });
+    if (!target) return NextResponse.json({ error: "Video not found." }, { status: 404 });
+    if (["QUEUED", "PROCESSING"].includes(target.status)) {
+      return NextResponse.json({ error: "This video is already rendering. Cancel it first." }, { status: 409 });
+    }
+    const reset = await db.video.updateMany({
+      where: { id: target.id, status: target.status },
+      data: { status: "QUEUED", progress: 0, stage: "Queued", error: null, completedAt: null, startedAt: null, heartbeatAt: null },
+    });
+    if (!reset.count) return NextResponse.json({ error: "Video status changed. Try again." }, { status: 409 });
+    await kickIfNoWorker([target.id]);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (action === "video-cancel") {
+    const target = await db.video.findUnique({ where: { id: String(body.videoId) } });
+    if (!target) return NextResponse.json({ error: "Video not found." }, { status: 404 });
+    if (!["QUEUED", "PROCESSING"].includes(target.status)) {
+      return NextResponse.json({ error: "This video is not running." }, { status: 400 });
+    }
+    await db.video.updateMany({
+      where: { id: target.id, status: { in: ["QUEUED", "PROCESSING"] } },
+      data: { status: "CANCELLED", stage: "Cancelled", error: "Job cancelled by the owner.", completedAt: new Date() },
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -180,7 +202,7 @@ export async function POST(req: Request) {
       data: {
         userId: owner.id, title: "Owner test video", prompt: "A blocky town mayor hides a secret millionaire in the town clock tower.",
         style: "mystery", environment: "downtown", characters: JSON.stringify(["mayor", "rich", "cody"]),
-        durationSec: 30, aspectRatio: "9:16", voice: "narrator", engine: "auto", status: "QUEUED", source: "TEST",
+        durationSec: 30, aspectRatio: "9:16", voice: "narrator", engine: "builtin", hookCaptions: true, status: "QUEUED", source: "TEST",
       },
     });
     await kickIfNoWorker([v.id]);
