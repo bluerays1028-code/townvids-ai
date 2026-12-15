@@ -8,9 +8,13 @@ npx prisma db push --skip-generate
 npx tsx scripts/seed.ts
 
 # The web server and the render worker share this container, the database and the disk.
+# They run as two separate Node processes. WORKER_ONLY=1 keeps every render in the
+# worker process, never in the web process. The worker runs at lower CPU priority
+# (nice) so active renders do not slow down page navigation and API calls.
+export WORKER_ONLY=1
 npm start &
 WEB_PID=$!
-npm run worker &
+nice -n 10 npm run worker &
 WORKER_PID=$!
 
 stop() {

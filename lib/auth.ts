@@ -3,6 +3,7 @@ import { SignJWT, jwtVerify } from "jose";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { db } from "./db";
+import { cached } from "./cache";
 
 const COOKIE = "tv_session";
 const secret = () => new TextEncoder().encode(process.env.APP_SECRET || "dev-secret-change-me");
@@ -54,7 +55,9 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     const { payload } = await jwtVerify(token, secret());
     const uid = payload.uid as string;
     if (!uid) return null;
-    const user = await db.user.findUnique({ where: { id: uid } });
+    // Short cache: one page load calls getSessionUser in the layout and the
+    // page, so this avoids repeated user lookups on every navigation.
+    const user = await cached(`user:${uid}`, 5000, () => db.user.findUnique({ where: { id: uid } }));
     if (!user || user.banned) return null;
     if (user.suspendedUntil && user.suspendedUntil > new Date()) return null;
     return { id: user.id, email: user.email, name: user.name, role: user.role, plan: user.plan };

@@ -68,7 +68,7 @@ const SECRET_KEYS = ["gen.falKey", "gen.openaiKey", "social.youtubeClientSecret"
 let cache: { at: number; map: Record<string, string> } | null = null;
 
 export async function getSettings(force = false): Promise<Record<string, string>> {
-  if (!force && cache && Date.now() - cache.at < 4000) return cache.map;
+  if (!force && cache && Date.now() - cache.at < 10000) return cache.map;
   const rows = await db.setting.findMany();
   const map: Record<string, string> = { ...DEFAULT_SETTINGS };
   for (const r of rows) map[r.key] = r.value;

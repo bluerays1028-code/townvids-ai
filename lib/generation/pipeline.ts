@@ -236,7 +236,7 @@ async function assembleFalClips(clips: string[], script: Script, _voice: string,
   await ffmpeg([
     "-y", "-f", "concat", "-safe", "0", "-i", listFile,
     "-vf", `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1`,
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-an", out,
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", out,
   ]);
   await fs.unlink(listFile).catch(() => {});
 }

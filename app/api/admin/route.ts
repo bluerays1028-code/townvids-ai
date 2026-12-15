@@ -5,6 +5,7 @@ import { DEFAULT_SETTINGS, getSettings, setSettings } from "@/lib/settings";
 import { kickIfNoWorker } from "@/lib/generation/runner";
 import { getPlans } from "@/lib/plans";
 import { inferProduction } from "@/lib/generation/infer";
+import { cached, invalidate } from "@/lib/cache";
 
 export const runtime = "nodejs";
 
@@ -24,8 +25,11 @@ export async function GET(req: Request) {
   }
 
   if (section === "users") {
-    const users = await db.user.findMany({ orderBy: { createdAt: "desc" }, take: 200 });
-    const counts = await db.video.groupBy({ by: ["userId"], _count: true });
+    const { users, counts } = await cached("admin:users", 8000, async () => {
+      const users = await db.user.findMany({ orderBy: { createdAt: "desc" }, take: 200 });
+      const counts = await db.video.groupBy({ by: ["userId"], _count: true });
+      return { users, counts };
+    });
     return NextResponse.json({
       users: users.map((u) => ({
         id: u.id, email: u.email, name: u.name, role: u.role, plan: u.plan, banned: u.banned,
@@ -37,17 +41,22 @@ export async function GET(req: Request) {
   }
 
   if (section === "videos") {
-    const videos = await db.video.findMany({ orderBy: { createdAt: "desc" }, take: 200, include: { user: { select: { email: true } } } });
+    const videos = await cached("admin:videos", 5000, () =>
+      db.video.findMany({ orderBy: { createdAt: "desc" }, take: 200, include: { user: { select: { email: true } } } }),
+    );
     return NextResponse.json({ videos });
   }
 
   if (section === "plans") return NextResponse.json({ plans: await getPlans() });
 
   if (section === "logs") {
-    const logs = await db.errorLog.findMany({ orderBy: { createdAt: "desc" }, take: 150 });
+    const logs = await cached("admin:logs", 5000, () =>
+      db.errorLog.findMany({ orderBy: { createdAt: "desc" }, take: 150 }),
+    );
     return NextResponse.json({ logs });
   }
 
+  const overview = await cached("admin:overview", 8000, async () => {
   const startDay = new Date();
   startDay.setHours(0, 0, 0, 0);
   const [users, videos, completed, failed, processing, cost, traffic, recentErrors, publishes] = await Promise.all([
@@ -72,7 +81,7 @@ export async function GET(req: Request) {
   const plans = await getPlans();
   const subs = await db.user.groupBy({ by: ["plan"], _count: true });
   const mrr = subs.reduce((sum, s) => sum + (plans.find((p) => p.id === s.plan)?.priceCents ?? 0) * s._count, 0);
-  return NextResponse.json({
+  return {
     stats: {
       users, todayUsers, videos, todayVideos, completed, failed, processing, publishes,
       costCents: cost._sum.costCents ?? 0, traffic, mrrCents: mrr,
@@ -82,13 +91,17 @@ export async function GET(req: Request) {
     },
     traffic: byDay,
     recentErrors,
+  };
   });
+  return NextResponse.json(overview);
 }
 
 export async function POST(req: Request) {
   const owner = await requireOwner();
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || "");
+  // Any owner change can affect cached reads. Clear the cache before writing.
+  invalidate("");
 
   if (action === "save-settings") {
     const incoming = body.settings || {};

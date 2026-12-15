@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { cached } from "./cache";
 
 export type PlanShape = {
   id: string;
@@ -65,12 +66,14 @@ export const DEFAULT_PLANS: PlanShape[] = [
 ];
 
 export async function getPlans(): Promise<PlanShape[]> {
-  const rows = await db.plan.findMany({ orderBy: { sortOrder: "asc" } });
-  if (!rows.length) return DEFAULT_PLANS;
-  return rows.map((r) => ({
-    ...r,
-    features: safeJson<string[]>(r.features, []),
-  }));
+  return cached("plans", 10000, async () => {
+    const rows = await db.plan.findMany({ orderBy: { sortOrder: "asc" } });
+    if (!rows.length) return DEFAULT_PLANS;
+    return rows.map((r) => ({
+      ...r,
+      features: safeJson<string[]>(r.features, []),
+    }));
+  });
 }
 
 export async function getPlan(id: string): Promise<PlanShape> {

@@ -106,6 +106,12 @@ export function envLabel(id: string) {
 export function aspectSize(ratio: string) {
   return ASPECTS.find((a) => a.id === ratio)?.size ?? "720x1280";
 }
+/** Internal 3D frame size: 720p on the short side. 9:16 is 720x1280. */
+export function renderSize(ratio: string) {
+  if (ratio === "16:9") return "1280x720";
+  if (ratio === "1:1") return "720x720";
+  return "720x1280";
+}
 export function voiceEdge(id: string) {
   return VOICES.find((v) => v.id === id)?.edge ?? "en-US-GuyNeural";
 }

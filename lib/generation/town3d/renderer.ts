@@ -402,6 +402,8 @@ export type PostOptions = {
   dof?: number;
   fade?: number;
   lift?: number;
+  /** Fast mode: skip depth-of-field blur and film grain. */
+  fast?: boolean;
 };
 
 /** Vignette lookup table, built once per output size. */
@@ -443,7 +445,11 @@ export function postProcess(frame: Frame, opts: PostOptions) {
   } else if (cold) {
     sr = 0.6; sg = 0.66; sb = 0.78; ar = -8; ag = 0; ab = 17;
   }
-  const src = dof > 0 && focus ? Uint8ClampedArray.from(rgb) : rgb;
+  // Fast mode skips the expensive depth-of-field blur pass and film grain.
+  const fast = Boolean(opts.fast);
+  const dofOn = !fast && dof > 0 && Boolean(focus);
+  const grainOn = !fast && grain > 0;
+  const src = dofOn ? Uint8ClampedArray.from(rgb) : rgb;
   const ox = Math.max(1, Math.round(W / 360));
   const oy = Math.max(1, Math.round(H / 540));
 
@@ -455,7 +461,7 @@ export function postProcess(frame: Frame, opts: PostOptions) {
       let r = src[s];
       let g = src[s + 1];
       let b = src[s + 2];
-      if (focus && dof > 0) {
+      if (dofOn && focus) {
         const z = depth[i];
         const far = Math.min(1, Math.max(0, (z - focus) / 10)) * dof;
         if (far > 0.02) {
@@ -481,7 +487,7 @@ export function postProcess(frame: Frame, opts: PostOptions) {
       r *= vk;
       g *= vk;
       b *= vk;
-      if (grain > 0) {
+      if (grainOn) {
         let hsh = (x * 374761393 + y * 668265263) | 0;
         hsh = (hsh ^ (hsh >>> 13)) * 1274126177;
         const n = (((hsh ^ (hsh >>> 16)) & 255) / 255 - 0.5) * grain;

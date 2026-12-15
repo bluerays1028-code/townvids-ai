@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { kickIfNoWorker } from "@/lib/generation/runner";
 import { STORAGE } from "@/lib/generation/media";
 import { checkQuota } from "@/lib/limits";
+import { invalidate } from "@/lib/cache";
 
 export const runtime = "nodejs";
 
@@ -51,6 +52,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   if (typeof body.prompt === "string" && body.prompt.length >= 8) data.prompt = body.prompt.slice(0, 1200);
   if (!Object.keys(data).length) return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
   await db.video.update({ where: { id }, data });
+  invalidate(`videos:${user.id}:`);
   return NextResponse.json({ ok: true });
 }
 
@@ -85,6 +87,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       },
     });
     if (!reset.count) return NextResponse.json({ error: "This job changed while you clicked. Please try again." }, { status: 409 });
+    invalidate(`videos:${user.id}:`);
+    invalidate(`stats:${user.id}`);
     await kickIfNoWorker([id]);
     return NextResponse.json({ ok: true });
   }
@@ -98,6 +102,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       data: { status: "CANCELLED", stage: "Cancelled", error: "Job cancelled by user.", completedAt: new Date() },
     });
     if (!cancelled.count) return NextResponse.json({ error: "This video just finished. Refresh to see it." }, { status: 409 });
+    invalidate(`videos:${user.id}:`);
+    invalidate(`stats:${user.id}`);
     return NextResponse.json({ ok: true, status: "CANCELLED" });
   }
 
@@ -113,5 +119,7 @@ export async function DELETE(_: Request, ctx: { params: Promise<{ id: string }> 
     if (p) await fs.unlink(path.join(STORAGE, p.split("/")[1] || "", path.basename(p))).catch(() => {});
   }
   await db.video.delete({ where: { id } });
+  invalidate(`videos:${user.id}:`);
+  invalidate(`stats:${user.id}`);
   return NextResponse.json({ ok: true });
 }

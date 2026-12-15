@@ -7,6 +7,7 @@ import { kickIfNoWorker } from "@/lib/generation/runner";
 import { getPlan } from "@/lib/plans";
 import { DURATIONS, LENGTH_PRESETS, STYLES, VOICES } from "@/lib/presets";
 import { inferProduction } from "@/lib/generation/infer";
+import { cached, invalidate } from "@/lib/cache";
 
 export const runtime = "nodejs";
 
@@ -16,6 +17,9 @@ export async function GET(req: Request) {
   const status = url.searchParams.get("status");
   const where: Record<string, unknown> = { userId: user.id };
   if (status && status !== "ALL" && status !== "PUBLISHED") where.status = status;
+  // Cache the list for a few seconds so polling and page navigation do not
+  // hit the database each time. Worker progress still shows within seconds.
+  const payload = await cached(`videos:${user.id}:${status || "ALL"}`, 3000, async () => {
   const videos = await db.video.findMany({
     where,
     orderBy: { createdAt: "desc" },
@@ -27,7 +31,7 @@ export async function GET(req: Request) {
   const plan = await getPlan(user.plan);
   const queued = filtered.filter((v) => v.status === "QUEUED").map((v) => v.id);
   if (queued.length) await kickIfNoWorker(queued.slice(0, 2));
-  return NextResponse.json({
+  return {
     videos: filtered.map((v) => ({
       id: v.id,
       title: v.title,
@@ -49,7 +53,9 @@ export async function GET(req: Request) {
     })),
     usage,
     plan: { id: plan.id, name: plan.name, dailyVideos: plan.dailyVideos, monthlyVideos: plan.monthlyVideos, maxDuration: plan.maxDuration, afkAllowed: plan.afkAllowed, socialAllowed: plan.socialAllowed },
+  };
   });
+  return NextResponse.json(payload);
 }
 
 export async function POST(req: Request) {
@@ -107,6 +113,8 @@ export async function POST(req: Request) {
       },
     });
     await db.usageLog.create({ data: { userId: user.id, kind: "video_generation", units: 1, meta: JSON.stringify({ videoId: video.id, style, durationSec }) } });
+    invalidate(`videos:${user.id}:`);
+    invalidate(`stats:${user.id}`);
     await kickIfNoWorker([video.id]);
     return NextResponse.json({ ok: true, video: { id: video.id, status: video.status } });
   } catch (e) {

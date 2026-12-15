@@ -34,6 +34,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV FFMPEG_PATH=/usr/bin/ffmpeg
+# Renders run only in the separate worker process; the web process stays fast.
+ENV WORKER_ONLY=1
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next

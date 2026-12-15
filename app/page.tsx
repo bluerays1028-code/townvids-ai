@@ -45,10 +45,10 @@ export default async function Home() {
               </h1>
               <p className="mt-5 max-w-xl text-[1.02rem] leading-relaxed text-white/65">{s["home.heroSubtitle"]}</p>
               <div className="mt-8 flex flex-wrap gap-3">
-                <Link href={user ? "/generate" : "/signup"} className="btn btn-primary !px-6 !py-3.5">
+                <Link href={user ? "/generate" : "/signup"} prefetch={true} className="btn btn-primary !px-6 !py-3.5">
                   <Sparkles size={18} /> {s["home.ctaPrimary"]}
                 </Link>
-                <Link href="/afk" className="btn btn-ghost !px-6 !py-3.5">
+                <Link href="/afk" prefetch={true} className="btn btn-ghost !px-6 !py-3.5">
                   <Clock size={18} /> {s["home.ctaSecondary"]}
                 </Link>
               </div>
@@ -63,8 +63,20 @@ export default async function Home() {
             <div className="fade-up" style={{ animationDelay: "120ms" }}>
               <div className="card glow relative overflow-hidden p-3">
                 <div className="relative overflow-hidden rounded-2xl bg-black">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={s["home.heroMedia"] || "/hero.jpg"} alt="Blocky town scene made with AI" className="aspect-video w-full object-cover" />
+                  {/* Optimized hero: WebP first, JPEG fallback, fixed size to avoid layout shift. */}
+                  <picture>
+                    {!s["home.heroMedia"] && <source srcSet="/hero.webp" type="image/webp" />}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={s["home.heroMedia"] || "/hero.jpg"}
+                      alt="Blocky town scene made with AI"
+                      width={1280}
+                      height={720}
+                      decoding="async"
+                      fetchPriority="high"
+                      className="aspect-video w-full object-cover"
+                    />
+                  </picture>
                   <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
                   <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-3">
                     <div>
@@ -234,8 +246,8 @@ export default async function Home() {
           <h2 className="relative text-3xl font-black tracking-tight">Your first town video is one sentence away.</h2>
           <p className="relative mx-auto mt-3 max-w-xl text-white/60">Free account. No credit card. Videos render in the cloud and land in your library.</p>
           <div className="relative mt-6 flex flex-wrap justify-center gap-3">
-            <Link href={user ? "/generate" : "/signup"} className="btn btn-primary !px-6 !py-3.5">Create Video</Link>
-            <Link href="/afk" className="btn btn-ghost !px-6 !py-3.5">Start AFK Generator</Link>
+            <Link href={user ? "/generate" : "/signup"} prefetch={true} className="btn btn-primary !px-6 !py-3.5">Create Video</Link>
+            <Link href="/afk" prefetch={true} className="btn btn-ghost !px-6 !py-3.5">Start AFK Generator</Link>
           </div>
         </div>
       </section>

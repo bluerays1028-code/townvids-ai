@@ -1,6 +1,6 @@
 /**
  * The "In This Town" renderer: builds the timeline, rasterizes every frame
- * at the requested size and fps, mixes the soundtrack and writes the MP4.
+ * at the requested size and 30fps, mixes the soundtrack and writes the MP4.
  *
  * Frame ranges are rendered as parallel chunk jobs (child processes) when the
  * machine has more than one CPU. Each chunk is encoded to its own MP4, then
@@ -40,6 +40,9 @@ import { buildCaption, blendCaption, type CaptionOverlay } from "./captions";
 import { buildSoundtrack } from "./soundtrack";
 
 export type MovieCast = CharacterSeed & { role: RoleId; id?: string };
+
+/** Default frame rate for the 3D renderer. 30fps halves the CPU frame work. */
+export const TOWN_MOVIE_FPS = 30;
 
 export type TownMovieOptions = {
   script: Script;
@@ -249,24 +252,27 @@ async function renderFrameInto(opts: {
       addGlowAt(frame, x, y, W * (0.05 - i * 0.008), [255, 196, 140], 0.14 * dir.flare);
     }
     addGlowAt(frame, sun.x, sun.y, W * 0.11, [255, 214, 160], 0.5 * dir.flare);
-    // anamorphic streak
-    for (let i = -6; i <= 6; i++) {
+    // anamorphic streak (every other step to save CPU)
+    for (let i = -6; i <= 6; i += 2) {
       addGlowAt(frame, sun.x + i * W * 0.028, sun.y, W * 0.01, [255, 190, 130], 0.05 * dir.flare);
     }
   }
 
   if (dir.rain > 0.05) {
-    drawRain(frame, cam, { time: clock * 1.2, density: 700 * dir.rain, intensity: 0.9 * dir.rain });
+    drawRain(frame, cam, { time: clock * 1.2, density: 420 * dir.rain, intensity: 0.9 * dir.rain });
   }
 
+  // Fast post pass: colour grade, vignette and fade only. The blur pass
+  // (depth of field) and film grain are off so CPU frames finish sooner.
   postProcess(frame, {
     grade: dir.grade,
     vignette: dir.night ? 0.75 : 0.5,
-    grain: 4,
-    focus: dir.focus,
-    dof: dir.dof,
+    grain: 0,
+    focus: null,
+    dof: 0,
     fade: opts.fade,
     lift: dir.night ? 0 : 2,
+    fast: true,
   });
 }
 
@@ -689,7 +695,7 @@ async function renderSingle(
 ): Promise<TownMovieResult> {
   const W = opts.width;
   const H = opts.height;
-  const fps = opts.fps ?? 60;
+  const fps = opts.fps ?? TOWN_MOVIE_FPS;
   const thumbFrame = Math.round(fps * 1.2);
   const outDir = path.dirname(opts.outFile);
   await fs.mkdir(outDir, { recursive: true });
@@ -800,7 +806,7 @@ async function renderParallel(
 ): Promise<TownMovieResult> {
   const W = opts.width;
   const H = opts.height;
-  const fps = opts.fps ?? 60;
+  const fps = opts.fps ?? TOWN_MOVIE_FPS;
   const outDir = path.dirname(opts.outFile);
   await fs.mkdir(outDir, { recursive: true });
   const workDir = await fs.mkdtemp(path.join(outDir, ".townchunks-"));
@@ -969,7 +975,7 @@ async function renderParallel(
 }
 
 export async function renderTownMovie(input: TownMovieOptions): Promise<TownMovieResult> {
-  const fps = input.fps ?? 60;
+  const fps = input.fps ?? TOWN_MOVIE_FPS;
   // Strip raw stage tags from captions before they are drawn or spoken.
   const opts: TownMovieOptions = { ...input, script: sanitizeScript(input.script) };
   const outDir = path.dirname(opts.outFile);

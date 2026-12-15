@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { db } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
+import { cached } from "@/lib/cache";
 import {
   Youtube, Music2, Instagram, PlayCircle, Clock, CheckCircle2, AlertTriangle,
   UploadCloud, Link2, Eye, TrendingUp, BarChart3,
@@ -29,19 +30,22 @@ export default async function StatsPage() {
   const user = await getSessionUser();
   if (!user) redirect("/login?next=/stats");
 
-  const [videos, publishes, socials] = await Promise.all([
-    db.video.findMany({
-      where: { userId: user.id },
-      select: { id: true, status: true, durationSec: true, style: true, createdAt: true, completedAt: true },
-    }),
-    db.publishRecord.findMany({
-      where: { video: { userId: user.id } },
-      orderBy: { createdAt: "desc" },
-      take: 100,
-      select: { id: true, platform: true, status: true, title: true, remoteUrl: true, createdAt: true },
-    }),
-    db.socialAccount.findMany({ where: { userId: user.id } }),
-  ]);
+  // Cache the stats queries for a few seconds so repeat page loads are instant.
+  const [videos, publishes, socials] = await cached(`stats:${user.id}`, 8000, () =>
+    Promise.all([
+      db.video.findMany({
+        where: { userId: user.id },
+        select: { id: true, status: true, durationSec: true, style: true, createdAt: true, completedAt: true },
+      }),
+      db.publishRecord.findMany({
+        where: { video: { userId: user.id } },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+        select: { id: true, platform: true, status: true, title: true, remoteUrl: true, createdAt: true },
+      }),
+      db.socialAccount.findMany({ where: { userId: user.id } }),
+    ]),
+  );
 
   const ready = videos.filter((v) => v.status === "COMPLETED");
   const rendering = videos.filter((v) => v.status === "QUEUED" || v.status === "PROCESSING");
@@ -75,21 +79,25 @@ export default async function StatsPage() {
   let traffic: { day: string; count: number }[] = [];
   let trafficTotal = 0;
   if (user.role === "OWNER") {
-    const total = await db.trafficEvent.count();
-    const recent = await db.trafficEvent.findMany({
-      where: { createdAt: { gte: new Date(Date.now() - 7 * 86400000) } },
-      select: { createdAt: true },
+    const trafficData = await cached("stats:traffic", 15000, async () => {
+      const total = await db.trafficEvent.count();
+      const recent = await db.trafficEvent.findMany({
+        where: { createdAt: { gte: new Date(Date.now() - 7 * 86400000) } },
+        select: { createdAt: true },
+      });
+      const byDay: Record<string, number> = {};
+      for (const t of recent) {
+        const k = t.createdAt.toISOString().slice(0, 10);
+        byDay[k] = (byDay[k] ?? 0) + 1;
+      }
+      const days = Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10);
+        return { day: d, count: byDay[d] ?? 0 };
+      });
+      return { total, days };
     });
-    trafficTotal = total;
-    const byDay: Record<string, number> = {};
-    for (const t of recent) {
-      const k = t.createdAt.toISOString().slice(0, 10);
-      byDay[k] = (byDay[k] ?? 0) + 1;
-    }
-    traffic = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10);
-      return { day: d, count: byDay[d] ?? 0 };
-    });
+    trafficTotal = trafficData.total;
+    traffic = trafficData.days;
   }
   const trafficMax = Math.max(1, ...traffic.map((t) => t.count));
 

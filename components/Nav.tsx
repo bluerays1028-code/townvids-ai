@@ -48,7 +48,7 @@ export function Nav({ user, siteName, logoText, logoEmoji, logoUrl, afkEnabled }
   return (
     <header className="sticky top-0 z-50 border-b border-white/10 bg-[#07060f]/80 backdrop-blur-xl">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
-        <Link href="/" className="flex items-center gap-2" aria-label={siteName}>
+        <Link href="/" prefetch={true} className="flex items-center gap-2" aria-label={siteName}>
           <Logo text={logoText} emoji={logoEmoji} logoUrl={logoUrl} />
         </Link>
 
@@ -57,6 +57,7 @@ export function Nav({ user, siteName, logoText, logoEmoji, logoUrl, afkEnabled }
             <Link
               key={l.href}
               href={l.href}
+              prefetch={true}
               className={`whitespace-nowrap rounded-full px-2.5 py-2 text-[0.8rem] font-semibold transition ${
                 path === l.href ? "bg-white/10 text-white" : "text-white/65 hover:bg-white/5 hover:text-white"
               }`}
@@ -100,15 +101,15 @@ export function Nav({ user, siteName, logoText, logoEmoji, logoUrl, afkEnabled }
                   ))}
                 </div>
               )}
-              <Link href="/videos" className="hidden items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold sm:flex">
+              <Link href="/videos" prefetch={true} className="hidden items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold sm:flex">
                 <LayoutDashboard size={14} /> {user.plan}
               </Link>
               {user.role === "OWNER" && (
-                <Link href="/admin" className="hidden items-center gap-1.5 rounded-full border border-fuchsia-400/30 bg-fuchsia-500/15 px-3 py-1.5 text-xs font-bold text-fuchsia-200 sm:flex">
+                <Link href="/admin" prefetch={true} className="hidden items-center gap-1.5 rounded-full border border-fuchsia-400/30 bg-fuchsia-500/15 px-3 py-1.5 text-xs font-bold text-fuchsia-200 sm:flex">
                   <Shield size={14} /> Owner
                 </Link>
               )}
-              <Link href="/generate" className="btn btn-primary !px-4 !py-2 text-sm">
+              <Link href="/generate" prefetch={true} className="btn btn-primary !px-4 !py-2 text-sm">
                 Create Video
               </Link>
               <button onClick={logout} className="rounded-full border border-white/10 bg-white/5 p-2 text-white/70 hover:bg-white/10" aria-label="Log out">
@@ -117,10 +118,10 @@ export function Nav({ user, siteName, logoText, logoEmoji, logoUrl, afkEnabled }
             </>
           ) : (
             <>
-              <Link href="/login" className="btn btn-ghost !px-4 !py-2 text-sm">
+              <Link href="/login" prefetch={true} className="btn btn-ghost !px-4 !py-2 text-sm">
                 Log in
               </Link>
-              <Link href="/signup" className="btn btn-primary !px-4 !py-2 text-sm">
+              <Link href="/signup" prefetch={true} className="btn btn-primary !px-4 !py-2 text-sm">
                 Sign up free
               </Link>
             </>
@@ -134,12 +135,12 @@ export function Nav({ user, siteName, logoText, logoEmoji, logoUrl, afkEnabled }
       {open && (
         <div className="border-t border-white/10 bg-[#08071a] px-4 py-3 lg:hidden">
           {links.map((l) => (
-            <Link key={l.href} href={l.href} className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-white/80 hover:bg-white/5">
+            <Link key={l.href} href={l.href} prefetch={true} className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-white/80 hover:bg-white/5">
               {l.label}
             </Link>
           ))}
           {user?.role === "OWNER" && (
-            <Link href="/admin" className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-fuchsia-300 hover:bg-white/5">
+            <Link href="/admin" prefetch={true} className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-fuchsia-300 hover:bg-white/5">
               Owner dashboard
             </Link>
           )}

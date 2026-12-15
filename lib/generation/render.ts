@@ -9,7 +9,7 @@ import { frameConcurrency, mapLimit, ttsConcurrency } from "./parallel";
 import { castLookMap } from "./scenes";
 import { measureText, textSvg, wrap } from "./pixelfont";
 import { resolveCast } from "./cast";
-import { aspectSize, voiceEdge, defaultRole, STYLES } from "../presets";
+import { aspectSize, renderSize, voiceEdge, defaultRole, STYLES } from "../presets";
 import { renderTownMovie } from "./town3d/movie";
 import { renderStagePercent } from "../stages";
 import type { RoleId } from "./town3d/avatar";
@@ -98,8 +98,12 @@ export async function renderVideo(opts: {
   const W = parseInt(wStr, 10);
   const H = parseInt(hStr, 10);
 
+  // Internal 3D frames render at 720p on the short side (720x1280 for 9:16)
+  // and 30fps to cut CPU work. Output stays sharp for Shorts, Reels and TikTok.
+  const [renderW, renderH] = renderSize(opts.aspectRatio).split("x").map(Number);
+
   // Every built-in style uses the continuous 3D town renderer. It animates
-  // every frame at 60fps with camera moves, character motion and lip-sync.
+  // every frame at 30fps with camera moves, character motion and lip-sync.
   if (opts.voice === "silent" || STYLES.some((s) => s.id === opts.style)) {
     const base = path.basename(opts.outFile, ".mp4");
     const thumb = path.join(STORAGE, "thumbs", `${base}.jpg`);
@@ -110,9 +114,9 @@ export async function renderVideo(opts: {
     const rendered = await renderTownMovie({
       script,
       cast,
-      width: W,
-      height: H,
-      fps: 60,
+      width: renderW,
+      height: renderH,
+      fps: 30,
       outFile: opts.outFile,
       thumbFile: thumb,
       captions: opts.captions,
@@ -264,7 +268,7 @@ export async function renderVideo(opts: {
     const vf = `fade=t=in:st=0:d=0.15,fade=t=out:st=${fadeOut.toFixed(2)}:d=0.18,format=yuv420p`;
     await ffmpeg([
       "-y", "-framerate", String(fps), "-i", path.join(frameDir, "f%04d.jpg"),
-      "-r", "24", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+      "-r", "24", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
       "-pix_fmt", "yuv420p", "-an", seg,
     ], renderTimeoutMs(timing.dur));
     segFiles[i] = seg;
@@ -326,7 +330,7 @@ export async function renderVideo(opts: {
 
   const finalFile = opts.outFile;
   await fs.mkdir(path.dirname(finalFile), { recursive: true });
-  const encode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-threads", "2", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", finalFile];
+  const encode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", finalFile];
   try {
     if (!subImages.length) throw new Error("no subtitles");
     const args: string[] = ["-y", "-filter_threads", "1", "-i", silent];

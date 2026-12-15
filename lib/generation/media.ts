@@ -115,7 +115,7 @@ let codecCache: string[] | null | undefined;
 
 /**
  * H.264 encoder settings. Uses NVENC when an NVIDIA GPU is present and this
- * ffmpeg build has it. Otherwise uses the CPU encoder with veryfast.
+ * ffmpeg build has it. Otherwise uses the CPU encoder with veryfast and CRF 23.
  * Set FFMPEG_HWACCEL=0 to force the CPU encoder.
  */
 export async function videoCodecArgs(threads?: number): Promise<string[]> {
@@ -127,7 +127,7 @@ export async function videoCodecArgs(threads?: number): Promise<string[]> {
         if (hasGpu) {
           const { stdout } = await run(ffmpegPath(), ["-hide_banner", "-encoders"]);
           if (/h264_nvenc/.test(stdout)) {
-            codecCache = ["-c:v", "h264_nvenc", "-preset", "p2", "-tune", "hq", "-rc", "vbr", "-cq", "20", "-b:v", "0"];
+            codecCache = ["-c:v", "h264_nvenc", "-preset", "p2", "-tune", "hq", "-rc", "vbr", "-cq", "23", "-b:v", "0"];
           }
         }
       } catch {
@@ -136,7 +136,7 @@ export async function videoCodecArgs(threads?: number): Promise<string[]> {
     }
   }
   if (codecCache) return [...codecCache];
-  return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", ...(threads ? ["-threads", String(threads)] : [])];
+  return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", ...(threads ? ["-threads", String(threads)] : [])];
 }
 
 /**
