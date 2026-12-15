@@ -7,7 +7,10 @@ import type { Script } from "./story";
 import { castLookMap } from "./scenes";
 import { measureText, textSvg, wrap } from "./pixelfont";
 import { resolveCast } from "./cast";
-import { aspectSize, voiceEdge, STYLES } from "../presets";
+import { aspectSize, voiceEdge, defaultRole } from "../presets";
+import { renderTownMovie } from "./town3d/movie";
+import { sceneDurations } from "./town3d/movie";
+import type { RoleId } from "./town3d/avatar";
 
 export type RenderResult = {
   filePath: string;
@@ -76,6 +79,8 @@ export async function renderVideo(opts: {
   aspectRatio: string;
   style: string;
   castIds: string[];
+  roles?: Record<string, string>;
+  captions?: boolean;
   outFile: string;
   progress?: Progress;
   onScriptUpdate?: (s: Script) => Promise<void> | void;
@@ -84,6 +89,52 @@ export async function renderVideo(opts: {
   const [wStr, hStr] = aspectSize(opts.aspectRatio).split("x");
   const W = parseInt(wStr, 10);
   const H = parseInt(hStr, 10);
+
+  // Silent cinematic edits use the 3D town renderer: no TTS, no subtitles,
+  // optional short hook captions, built-in soundtrack.
+  if (opts.voice === "silent" || opts.style === "inthistown") {
+    const base = path.basename(opts.outFile, ".mp4");
+    const thumb = path.join(STORAGE, "thumbs", `${base}.jpg`);
+    const cast = resolveCast(opts.castIds).map((c, i) => {
+      const role = (opts.roles?.[c.id] || defaultRole(i)) as RoleId;
+      return { spec: { color: c.color, look: c.look, role }, name: c.name, role };
+    });
+    const rendered = await renderTownMovie({
+      script: opts.script,
+      cast,
+      width: W,
+      height: H,
+      fps: 60,
+      outFile: opts.outFile,
+      thumbFile: thumb,
+      captions: opts.captions,
+      progress: async (stage, percent) => {
+        await opts.progress?.(stage, Math.round(10 + percent * 0.84));
+      },
+    });
+    const durations = sceneDurations(opts.script);
+    let cursor = 0;
+    const cues = opts.script.scenes
+      .map((scene, i) => {
+        const start = cursor;
+        cursor += durations[i] ?? 3;
+        return scene.caption ? { start, end: cursor, text: scene.caption } : null;
+      })
+      .filter(Boolean) as { start: number; end: number; text: string }[];
+    const srtOut = path.join(STORAGE, "videos", `${base}.srt`);
+    await fs.writeFile(
+      srtOut,
+      cues.map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join("\n"),
+    );
+    return {
+      filePath: rendered.filePath,
+      thumbPath: rendered.thumbPath ?? thumb,
+      subtitlePath: srtOut,
+      durationSec: rendered.durationSec,
+      engine: rendered.engine,
+      renderedLines: 0,
+    };
+  }
   const work = await fs.mkdtemp(path.join(STORAGE, "tmp", "job-"));
   const report = async (stage: string, percent: number) => {
     await opts.progress?.(stage, percent);

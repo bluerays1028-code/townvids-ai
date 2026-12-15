@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Sparkles, Wand2, Download, Play, RefreshCw, CheckCircle2, AlertTriangle, Clock, Share2, Bookmark } from "lucide-react";
-import { ASPECTS, CHARACTER_OPTIONS, DURATIONS, ENVIRONMENTS, STYLES, VOICES } from "@/lib/presets";
+import { ASPECTS, CHARACTER_OPTIONS, DURATIONS, ENVIRONMENTS, ROLES, STYLES, VOICES, defaultRole } from "@/lib/presets";
 
 type PlanProp = { id: string; name: string; dailyVideos: number; monthlyVideos: number; maxDuration: number; afkAllowed: boolean };
 type Usage = { today: number; month: number; total: number };
@@ -14,23 +14,23 @@ type Video = {
 };
 
 const EXAMPLES = [
-  "A Roblox character gets kicked out of a town and becomes rich.",
-  "A dramatic Brookhaven-style family story about a sold house.",
-  "A Roblox police officer catches a criminal in a small town.",
-  "A funny NPC starts acting like a real person.",
-  "A kid discovers a secret millionaire living next door.",
-  "A crazy unexpected event turns the whole town upside down.",
+  "Mia and I grew up on the same street. In high school she found the rich kids and stopped waiting for me. Now I sit on the curb in the rain and watch them walk away.",
+  "We promised to leave this town together. She left first, with a new group and a new name. I still walk past our old bench every night.",
+  "He was my best friend until he told everyone my secret at lunch. The whole town laughed. I never told him how much it hurt.",
+  "Every day I wait at the same bus stop for a friend who moved on. The streetlights come on. I keep looking back.",
 ];
 
 export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage; owner: boolean }) {
   const [prompt, setPrompt] = useState("");
-  const [style, setStyle] = useState("comedy");
+  const [style, setStyle] = useState("inthistown");
   const [environment, setEnvironment] = useState("brookhaven");
   const [characters, setCharacters] = useState<string[]>(["cody", "mia"]);
+  const [roles, setRoles] = useState<Record<string, string>>({ cody: "CHILDHOOD_CASUAL", mia: "POPULAR_RICH" });
+  const [hookCaptions, setHookCaptions] = useState(false);
   const maxDuration = owner ? 90 : plan.maxDuration;
   const [duration, setDuration] = useState(Math.min(30, maxDuration));
   const [aspect, setAspect] = useState("9:16");
-  const [voice, setVoice] = useState("narrator");
+  const [voice, setVoice] = useState("silent");
   const [engine, setEngine] = useState("auto");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -112,7 +112,25 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
   }, [video?.id, video?.status, poll]);
 
   function toggleCharacter(id: string) {
-    setCharacters((c) => (c.includes(id) ? c.filter((x) => x !== id) : c.length >= 4 ? c : [...c, id]));
+    setCharacters((c) => {
+      if (c.includes(id)) {
+        setRoles((r) => {
+          const next = { ...r };
+          delete next[id];
+          return next;
+        });
+        return c.filter((x) => x !== id);
+      }
+      if (c.length >= 4) return c;
+      setRoles((r) => (r[id] ? r : { ...r, [id]: defaultRole(c.length) }));
+      return [...c, id];
+    });
+  }
+
+  function pickStyle(id: string) {
+    setStyle(id);
+    // In This Town is a silent edit unless the user asks for a narrator.
+    if (id === "inthistown") setVoice("silent");
   }
 
   async function generate() {
@@ -130,7 +148,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
       const res = await fetch("/api/videos", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ prompt, style, environment, characters, durationSec: duration, aspectRatio: aspect, voice, engine }),
+        body: JSON.stringify({ prompt, style, environment, characters, durationSec: duration, aspectRatio: aspect, voice, engine, roles, hookCaptions }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not start the video.");
@@ -164,7 +182,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-3xl font-black tracking-tight sm:text-4xl">AI Video Generator</h1>
-          <p className="mt-1 text-sm text-white/55">One prompt. A finished town video with voices, subtitles and music.</p>
+          <p className="mt-1 text-sm text-white/55">Type a short story. Get a cinematic 3D Roblox-style "In This Town" edit.</p>
         </div>
         <div className="flex gap-2 text-xs">
           {owner ? (
@@ -188,7 +206,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
           <label className="label">Your video idea</label>
           <textarea
             className="textarea min-h-[110px] text-[1rem]"
-            placeholder="A Roblox character gets kicked out of town, sleeps on a bench, and then becomes rich..."
+            placeholder="Mia and I grew up on the same street. In high school she found the rich kids. Now I watch them walk away in the rain..."
             value={prompt}
             maxLength={1200}
             onChange={(e) => setPrompt(e.target.value)}
@@ -226,7 +244,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
             <label className="label">Video style</label>
             <div className="flex flex-wrap gap-2">
               {STYLES.map((s) => (
-                <button key={s.id} onClick={() => setStyle(s.id)} className={`chip ${style === s.id ? "chip-active" : ""}`} title={s.hint}>
+                <button key={s.id} onClick={() => pickStyle(s.id)} className={`chip ${style === s.id ? "chip-active" : ""}`} title={s.hint}>
                   {s.label}
                 </button>
               ))}
@@ -259,6 +277,33 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
               ))}
             </div>
           </div>
+
+          {characters.length > 0 && (
+            <div className="mt-3 space-y-2">
+              <label className="label">Character role / outfit</label>
+              {characters.map((id) => {
+                const c = CHARACTER_OPTIONS.find((x) => x.id === id);
+                if (!c) return null;
+                return (
+                  <div key={id} className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: c.color }} />
+                    <span className="w-20 shrink-0 truncate text-xs font-semibold">{c.name}</span>
+                    <select
+                      className="select !py-1.5 !text-xs"
+                      value={roles[id] || defaultRole(characters.indexOf(id))}
+                      onChange={(e) => setRoles((r) => ({ ...r, [id]: e.target.value }))}
+                      aria-label={`Role for ${c.name}`}
+                    >
+                      {ROLES.map((r) => (
+                        <option key={r.id} value={r.id}>{r.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })}
+              <p className="text-xs text-white/35">The AI dresses and animates each character to fit the story.</p>
+            </div>
+          )}
 
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div>
@@ -293,6 +338,22 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
             </div>
           </div>
 
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
+            <div>
+              <p className="text-xs font-semibold">Viral hook caption</p>
+              <p className="text-[0.7rem] text-white/40">Off = pure silent edit. On = short white captions, 5-7 words per scene.</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={hookCaptions}
+              onClick={() => setHookCaptions((v) => !v)}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition ${hookCaptions ? "bg-violet-500" : "bg-white/15"}`}
+            >
+              <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${hookCaptions ? "left-[1.4rem]" : "left-0.5"}`} />
+            </button>
+          </div>
+
           {error && <p className="mt-4 flex items-center gap-2 rounded-xl border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-200"><AlertTriangle size={16} /> {error}</p>}
 
           <button onClick={generate} disabled={busy} className="btn btn-primary mt-5 w-full !py-3.5 text-base">
@@ -314,7 +375,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
                 <div className="px-6">
                   <Play size={28} className="mx-auto text-white/25" />
                   <p className="mt-3 text-sm text-white/45">Your video appears here when it is ready.</p>
-                  <p className="mt-1 text-xs text-white/25">Typical render: 60–120 seconds</p>
+                  <p className="mt-1 text-xs text-white/25">3D render: 3–8 minutes at 1080x1920, 60fps</p>
                 </div>
               </div>
             )}
@@ -328,7 +389,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
                 <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.max(3, video.progress)}%` }} /></div>
                 <p className="mt-3 text-xs text-white/45">Elapsed {elapsed}s · estimated finish {Math.max(5, 110 - elapsed)}s</p>
                 <ul className="mt-4 space-y-2 text-xs text-white/50">
-                  {["Story and scene plan", "Character art in the town", "Neural voices", "Music, effects and subtitles", "MP4 render"].map((s, i) => {
+                  {["Story and camera plan", "3D town and characters", "Cinematic camera moves", "Soundtrack and captions", "MP4 render"].map((s, i) => {
                     const reached = video.progress >= [5, 30, 55, 80, 95][i];
                     const active = !reached && video.progress >= [0, 15, 40, 70, 90][i];
                     return (

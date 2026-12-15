@@ -1,4 +1,7 @@
 import { character, environmentOf, type Cast } from "./cast";
+import { generateInThisTown } from "./intown";
+import type { CameraPresetId } from "./town3d/cinema";
+import type { FaceId } from "./town3d/avatar";
 
 export type Line = { speaker: string; speakerId: string; text: string; emotion?: string };
 export type Scene = {
@@ -8,8 +11,14 @@ export type Scene = {
   environment: string;
   timeOfDay: "day" | "sunset" | "night";
   camera: "wide" | "close" | "pan-left" | "pan-right" | "zoom";
+  /** Named cinematic move assigned by the In This Town planner. */
+  cameraPreset?: CameraPresetId;
   cast: string[];
   lines: Line[];
+  expression?: FaceId;
+  grade?: "warm" | "cold" | "neutral";
+  caption?: string;
+  durationSec?: number;
   sfx?: string;
 };
 export type Script = {
@@ -181,6 +190,19 @@ export async function generateScript(opts: {
   model?: string;
   ideaOnly?: boolean;
 }): Promise<Script> {
+  if (opts.style === "inthistown") {
+    return generateInThisTown({
+      prompt: opts.prompt,
+      style: opts.style,
+      environment: opts.environment,
+      cast: opts.cast,
+      durationSec: opts.durationSec,
+      engineHint: opts.engineHint,
+      apiKey: opts.apiKey,
+      baseUrl: opts.baseUrl,
+      model: opts.model,
+    });
+  }
   if (opts.apiKey && opts.engineHint !== "builtin") {
     try {
       return await generateWithLLM(opts);

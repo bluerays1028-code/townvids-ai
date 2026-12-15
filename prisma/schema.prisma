@@ -39,12 +39,14 @@ model Video {
   user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   title        String
   prompt       String
-  style        String    @default("comedy")
+  style        String    @default("inthistown")
   environment  String    @default("brookhaven")
   characters   String    @default("[]")
   durationSec  Int       @default(30)
   aspectRatio  String    @default("9:16")
-  voice        String    @default("narrator")
+  voice        String    @default("silent")
+  roles        String    @default("{}")
+  hookCaptions Boolean   @default(false)
   engine       String    @default("auto")
   status       String    @default("QUEUED")
   progress     Int       @default(0)

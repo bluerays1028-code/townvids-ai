@@ -5,7 +5,7 @@ import { checkQuota, usageSummary } from "@/lib/limits";
 import { rateLimit } from "@/lib/ratelimit";
 import { kickIfNoWorker } from "@/lib/generation/runner";
 import { getPlan } from "@/lib/plans";
-import { DURATIONS } from "@/lib/presets";
+import { DURATIONS, ROLES } from "@/lib/presets";
 
 export const runtime = "nodejs";
 
@@ -62,7 +62,13 @@ export async function POST(req: Request) {
   const environment = String(body.environment || "brookhaven");
   const characters = Array.isArray(body.characters) ? body.characters.slice(0, 4).map(String) : ["cody", "mia"];
   const aspectRatio = ["9:16", "16:9", "1:1"].includes(body.aspectRatio) ? body.aspectRatio : "9:16";
-  const voice = String(body.voice || "narrator");
+  const voice = String(body.voice || "silent");
+  const rolesRaw = body.roles && typeof body.roles === "object" ? (body.roles as Record<string, unknown>) : {};
+  const roles: Record<string, string> = {};
+  for (const [key, value] of Object.entries(rolesRaw)) {
+    if (typeof value === "string" && ROLES.some((r) => r.id === value)) roles[String(key)] = value;
+  }
+  const hookCaptions = Boolean(body.hookCaptions);
   const engine = ["auto", "builtin", "ai"].includes(body.engine) ? body.engine : "auto";
   let durationSec = parseInt(body.durationSec, 10) || 30;
   if (!DURATIONS.includes(durationSec as (typeof DURATIONS)[number])) durationSec = 30;
@@ -82,6 +88,8 @@ export async function POST(req: Request) {
         aspectRatio,
         voice,
         engine,
+        roles: JSON.stringify(roles),
+        hookCaptions,
         status: "QUEUED",
         stage: "Queued",
       },

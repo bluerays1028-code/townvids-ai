@@ -23,6 +23,13 @@ export async function processVideo(videoId: string) {
 
   const settings = await getSettings(true);
   const cast = resolveCast(JSON.parse(video.characters || "[]"));
+  let roles: Record<string, string> = {};
+  try {
+    roles = JSON.parse((video as { roles?: string }).roles || "{}") as Record<string, string>;
+  } catch {
+    roles = {};
+  }
+  const hookCaptions = Boolean((video as { hookCaptions?: boolean }).hookCaptions);
   const progress = async (stage: string, percent: number) => {
     await db.video.update({ where: { id: videoId }, data: { stage, progress: Math.min(99, percent) } });
   };
@@ -113,6 +120,8 @@ export async function processVideo(videoId: string) {
       aspectRatio: video.aspectRatio,
       style: video.style,
       castIds: cast.map((c) => c.id),
+      roles,
+      captions: hookCaptions,
       outFile,
       progress,
     });

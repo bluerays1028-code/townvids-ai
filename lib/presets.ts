@@ -1,4 +1,5 @@
 export const STYLES = [
+  { id: "inthistown", label: "In This Town (Viral Edit)", hint: "Silent 3D cinematic story: flashback, betrayal, rain, regret" },
   { id: "comedy", label: "Funny", hint: "Jokes, silly NPCs, punchlines" },
   { id: "drama", label: "Drama", hint: "Family fights, secrets, betrayal" },
   { id: "richpoor", label: "Rich vs Poor", hint: "Rags to riches, class contrast" },
@@ -18,6 +19,22 @@ export const ENVIRONMENTS = [
   { id: "beach", label: "Sunset Beach", hint: "Pier, waves, palm trees" },
 ] as const;
 
+export const ROLES = [
+  { id: "CHILDHOOD_CASUAL", label: "Childhood Casual", hint: "Bright tee, shorts, messy hair" },
+  { id: "POPULAR_RICH", label: "Popular / Rich", hint: "Designer jacket, gold chain" },
+  { id: "LONELY_STRUGGLING", label: "Lonely / Struggling", hint: "Oversized hoodie, backpack" },
+  { id: "CRUSH", label: "Crush", hint: "Soft hoodie, headphones, long hair" },
+] as const;
+
+export function roleLabel(id: string) {
+  return ROLES.find((r) => r.id === id)?.label ?? ROLES[0].label;
+}
+
+/** Default role for each picked character, in pick order. */
+export function defaultRole(index: number) {
+  return ["CHILDHOOD_CASUAL", "POPULAR_RICH", "LONELY_STRUGGLING", "CRUSH"][index % 4];
+}
+
 export const CHARACTER_OPTIONS = [
   { id: "cody", name: "Cody", look: "kid", color: "#f2c14e", trait: "the town kid with big plans" },
   { id: "mia", name: "Mia", look: "girl", color: "#ff5fa2", trait: "the popular girl with a secret" },
@@ -30,6 +47,7 @@ export const CHARACTER_OPTIONS = [
 ] as const;
 
 export const VOICES = [
+  { id: "silent", label: "No narrator (silent edit)", edge: "en-US-GuyNeural" },
   { id: "narrator", label: "Narrator (calm male)", edge: "en-US-GuyNeural" },
   { id: "narrator-f", label: "Narrator (warm female)", edge: "en-US-AriaNeural" },
   { id: "hype", label: "Hype storyteller", edge: "en-US-AndrewNeural" },
@@ -38,7 +56,7 @@ export const VOICES = [
 ] as const;
 
 export const ASPECTS = [
-  { id: "9:16", label: "Vertical 9:16", size: "720x1280" },
+  { id: "9:16", label: "Vertical 9:16", size: "1080x1920" },
   { id: "16:9", label: "Landscape 16:9", size: "1280x720" },
   { id: "1:1", label: "Square 1:1", size: "900x900" },
 ] as const;
