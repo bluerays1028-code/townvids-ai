@@ -4,6 +4,7 @@ import { requireOwner, hashPassword, randomToken } from "@/lib/auth";
 import { DEFAULT_SETTINGS, getSettings, setSettings } from "@/lib/settings";
 import { kickIfNoWorker } from "@/lib/generation/runner";
 import { getPlans } from "@/lib/plans";
+import { inferProduction } from "@/lib/generation/infer";
 
 export const runtime = "nodejs";
 
@@ -198,11 +199,13 @@ export async function POST(req: Request) {
   }
 
   if (action === "test-generation") {
+    const prompt = "A blocky town mayor hides a secret millionaire in the town clock tower.";
+    const inferred = inferProduction(prompt);
     const v = await db.video.create({
       data: {
-        userId: owner.id, title: "Owner test video", prompt: "A blocky town mayor hides a secret millionaire in the town clock tower.",
-        style: "mystery", environment: "downtown", characters: JSON.stringify(["mayor", "rich", "cody"]),
-        durationSec: 30, aspectRatio: "9:16", voice: "narrator", engine: "builtin", hookCaptions: true, status: "QUEUED", source: "TEST",
+        userId: owner.id, title: "Owner test video", prompt,
+        style: "inthistown", environment: inferred.environment, characters: JSON.stringify(inferred.characters), roles: JSON.stringify(inferred.roles),
+        durationSec: 42, aspectRatio: "9:16", voice: "narrator", engine: "builtin", hookCaptions: true, status: "QUEUED", source: "TEST",
       },
     });
     await kickIfNoWorker([v.id]);

@@ -10,8 +10,8 @@ export const runtime = "nodejs";
 export async function POST(req: Request) {
   await requireUser();
   const body = await req.json().catch(() => ({}));
-  const style = String(body.style || "comedy");
-  const environment = String(body.environment || "brookhaven");
+  const style = String(body.style || "inthistown");
+  const environment = String(body.environment && body.environment !== "auto" ? body.environment : "brookhaven");
   const key = await getSecret("gen.openaiKey");
   const s = await getSettings();
 

@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   "gen.maxParallelScenes": "3",
   "gen.freeDailyLimit": "2",
   "gen.workerConcurrency": "1",
+  "gen.stallMs": "180000",
   "afk.enabled": "true",
   "afk.maxVideosPerCampaign": "12",
   "afk.minIntervalMinutes": "5",

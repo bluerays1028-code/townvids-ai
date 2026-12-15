@@ -9,13 +9,15 @@ import { safeName, STORAGE, ensureDirs, ffmpeg } from "./media";
 import { falConfigured, falSubmit, falPoll, downloadTo } from "./fal";
 import { logError } from "../ratelimit";
 import { aspectSize } from "../presets";
+import { stageForProgress } from "../stages";
 import { isJobCancelled, JobCancelledError } from "./cancel";
+import { cleanupOrphanedTemps, removeTempDir } from "./cleanup";
 
 export async function processVideo(videoId: string) {
   // Atomic claim so the web process and the background worker never render the same video twice.
   const claim = await db.video.updateMany({
     where: { id: videoId, status: "QUEUED" },
-    data: { status: "PROCESSING", progress: 3, stage: "Starting", startedAt: new Date(), heartbeatAt: new Date(), error: null },
+    data: { status: "PROCESSING", progress: 2, stage: "Writing script & scenes", startedAt: new Date(), heartbeatAt: new Date(), error: null },
   });
   if (claim.count === 0) return;
   const video = await db.video.findUnique({ where: { id: videoId } });
@@ -31,14 +33,16 @@ export async function processVideo(videoId: string) {
     roles = {};
   }
   const hookCaptions = Boolean((video as { hookCaptions?: boolean }).hookCaptions);
-  let lastPercent = 3;
-  let lastStage = "Starting";
-  // Progress never moves backwards for one job. If the user cancels the video,
-  // the conditional update fails and the render stops with JobCancelledError.
-  const progress = async (stage: string, percent: number) => {
-    lastStage = stage;
+  let lastPercent = 2;
+  let lastStage = "Writing script & scenes";
+  // Progress never moves backwards for one job. The stored stage always
+  // matches the four stage bands (0-20, 20-50, 50-85, 85-100). If the user
+  // cancels the video, the conditional update fails and the render stops.
+  const progress = async (_stage: string, percent: number) => {
     const next = Math.max(lastPercent, Math.min(99, Math.round(percent)));
     lastPercent = next;
+    const stage = stageForProgress(next).name;
+    lastStage = stage;
     const updated = await db.video.updateMany({
       where: { id: videoId, status: "PROCESSING" },
       data: { stage, progress: next, heartbeatAt: new Date() },
@@ -68,12 +72,24 @@ export async function processVideo(videoId: string) {
       model: settings["gen.openaiModel"],
     });
 
-    await db.video.update({
-      where: { id: videoId },
-      data: { stage: "Story ready", progress: 10, title: script.title, scriptJson: JSON.stringify(script), costCents: parseInt(settings["gen.costPerVideoCents"] || "18", 10) },
+    const scriptUpdate = await db.video.updateMany({
+      where: { id: videoId, status: "PROCESSING" },
+      data: {
+        stage: "Building 3D town & characters",
+        progress: 20,
+        heartbeatAt: new Date(),
+        title: script.title,
+        scriptJson: JSON.stringify(script),
+        costCents: parseInt(settings["gen.costPerVideoCents"] || "18", 10),
+      },
     });
+    if (!scriptUpdate.count) throw new JobCancelledError();
+    lastPercent = Math.max(lastPercent, 20);
+    lastStage = "Building 3D town & characters";
 
     await ensureDirs();
+    // Remove orphaned temp files from older jobs before this render starts.
+    await cleanupOrphanedTemps().catch(() => undefined);
     const fileBase = `${safeName(script.title)}-${videoId.slice(-6)}`;
     const outFile = path.join(STORAGE, "videos", `${fileBase}.mp4`);
 
@@ -81,10 +97,12 @@ export async function processVideo(videoId: string) {
     const useFal = falConfigured(falKey) && video.engine !== "builtin" && settings["gen.defaultEngine"] !== "builtin";
 
     if (useFal) {
+      let falWork: string | null = null;
       try {
-        await progress("Submitting scenes to AI video model", 15);
+        await progress("Building 3D town & characters", 20);
         const clips: string[] = [];
         const work = await fs.mkdtemp(path.join(STORAGE, "tmp", "fal-"));
+        falWork = work;
         for (let i = 0; i < script.scenes.length; i++) {
           const s = script.scenes[i];
           const prompt = `Blocky 3D animated Roblox-style town scene, ${s.location}, ${s.timeOfDay} lighting, characters talking, cinematic ${s.camera} camera. Story beat: ${s.heading}. Mood: ${s.timeOfDay}. No text, no watermark.`;
@@ -100,12 +118,12 @@ export async function processVideo(videoId: string) {
           const clip = path.join(work, `clip-${i}.mp4`);
           await downloadTo(url, clip);
           clips.push(clip);
-          await progress(`AI scene ${i + 1}/${script.scenes.length} ready`, 15 + Math.round((45 * (i + 1)) / script.scenes.length));
+          await progress(`AI scene ${i + 1}/${script.scenes.length} ready`, 20 + Math.round((55 * (i + 1)) / script.scenes.length));
         }
-        await progress("Assembling AI scenes", 65);
+        await progress("Rendering camera shots", 80);
         const [W, H] = aspectSize(video.aspectRatio).split("x").map(Number);
         await assembleFalClips(clips, script, video.voice, `${W}x${H}`, path.join(work, "video.mp4"));
-        await progress("Adding voices and subtitles", 85);
+        await progress("Adding voiceover, music & viral captions", 85);
         const rendered = await renderVideo({
           script,
           voice: video.voice,
@@ -132,7 +150,9 @@ export async function processVideo(videoId: string) {
         return;
       } catch (e) {
         await logError("fal render failed, using built-in renderer", { videoId, error: String(e) });
-        await progress("AI model unavailable. Using built-in renderer", 20);
+        await progress("Building 3D town & characters", 20);
+      } finally {
+        await removeTempDir(falWork);
       }
     }
 

@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Sparkles, Wand2, Download, Play, RefreshCw, CheckCircle2, AlertTriangle, Clock, Share2, Bookmark, XCircle } from "lucide-react";
-import { ASPECTS, CHARACTER_OPTIONS, DURATIONS, ENVIRONMENTS, ROLES, STYLES, VOICES, defaultRole, durationLabel } from "@/lib/presets";
+import { Sparkles, Wand2, Download, Play, RefreshCw, CheckCircle2, AlertTriangle, Clock, Share2, Bookmark, XCircle, ChevronDown } from "lucide-react";
+import { ASPECTS, CHARACTER_OPTIONS, ENVIRONMENTS, LENGTH_PRESETS, ROLES, STYLES, VOICES, defaultRole, type LengthPresetId } from "@/lib/presets";
+import { RENDER_STAGES, stageForProgress } from "@/lib/stages";
 
 type PlanProp = { id: string; name: string; dailyVideos: number; monthlyVideos: number; maxDuration: number; afkAllowed: boolean };
 type Usage = { today: number; month: number; total: number };
@@ -23,12 +24,16 @@ const EXAMPLES = [
 export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage; owner: boolean }) {
   const [prompt, setPrompt] = useState("");
   const [style, setStyle] = useState("inthistown");
-  const [environment, setEnvironment] = useState("brookhaven");
-  const [characters, setCharacters] = useState<string[]>(["cody", "mia"]);
-  const [roles, setRoles] = useState<Record<string, string>>({ cody: "CHILDHOOD_CASUAL", mia: "POPULAR_RICH" });
+  // Auto = infer environment, characters and outfits from the prompt on the backend.
+  const [environment, setEnvironment] = useState("auto");
+  const [characters, setCharacters] = useState<string[]>([]);
+  const [roles, setRoles] = useState<Record<string, string>>({});
   const [hookCaptions, setHookCaptions] = useState(true);
   const maxDuration = owner ? 300 : plan.maxDuration;
-  const [duration, setDuration] = useState(Math.min(30, maxDuration));
+  const initialLength: LengthPresetId = maxDuration >= 42 ? "medium" : "short";
+  const [length, setLength] = useState<LengthPresetId>(initialLength);
+  const selectedPreset = LENGTH_PRESETS.find((p) => p.id === length) ?? LENGTH_PRESETS[0];
+  const durationSec = selectedPreset.durationSec;
   const [aspect, setAspect] = useState("9:16");
   const [voice, setVoice] = useState("narrator");
   const [engine, setEngine] = useState("builtin");
@@ -127,6 +132,11 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
     });
   }
 
+  function clearCharacters() {
+    setCharacters([]);
+    setRoles({});
+  }
+
   function pickStyle(id: string) {
     setStyle(id);
   }
@@ -149,6 +159,21 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
     }
   }
 
+  async function retryJob() {
+    if (!video) return;
+    setError("");
+    const r = await fetch(`/api/videos/${video.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "retry" }) });
+    if (r.ok) {
+      setBusy(true);
+      setElapsed(0);
+      startedAt.current = Date.now();
+      setVideo({ ...video, status: "QUEUED", progress: 0, stage: "Queued", error: null });
+    } else {
+      const d = await r.json().catch(() => ({}));
+      setError(d.error || "Could not retry the video.");
+    }
+  }
+
   async function generate() {
     setError("");
     if (prompt.trim().length < 8) {
@@ -164,12 +189,24 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
       const res = await fetch("/api/videos", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ prompt, style, environment, characters, durationSec: duration, aspectRatio: aspect, voice, engine, roles, hookCaptions }),
+        body: JSON.stringify({
+          prompt,
+          style,
+          length,
+          durationSec,
+          aspectRatio: aspect,
+          voice,
+          engine,
+          hookCaptions,
+          environment: environment === "auto" ? undefined : environment,
+          characters: characters.length ? characters : undefined,
+          roles: characters.length ? roles : undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not start the video.");
       localStorage.setItem("tv_last_video", data.video.id);
-      setVideo({ id: data.video.id, title: "Generating…", status: "QUEUED", progress: 0, stage: "Queued", prompt, durationSec: duration, aspectRatio: aspect });
+      setVideo({ id: data.video.id, title: "Generating…", status: "QUEUED", progress: 0, stage: "Queued", prompt, durationSec, aspectRatio: aspect });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
       setBusy(false);
@@ -179,7 +216,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
   async function viralIdea() {
     setError("");
     try {
-      const res = await fetch("/api/ideas", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ style, environment }) });
+      const res = await fetch("/api/ideas", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ style, environment: environment === "auto" ? undefined : environment }) });
       const d = await res.json();
       if (d.ideas?.length) {
         setIdeas(d.ideas);
@@ -193,13 +230,14 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
   const done = video?.status === "COMPLETED";
   const cancelled = video?.status === "CANCELLED";
   const failed = video?.status === "FAILED" || cancelled;
+  const activeStage = video ? stageForProgress(video.progress) : null;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-5 sm:py-10">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-3xl font-black tracking-tight sm:text-4xl">AI Video Generator</h1>
-          <p className="mt-1 text-sm text-white/55">Type a short story. Get a cinematic 3D Roblox-style "In This Town" edit.</p>
+          <p className="mt-1 text-sm text-white/55">Type a short story. Get a cinematic 3D Roblox-style &quot;In This Town&quot; edit.</p>
         </div>
         <div className="flex gap-2 text-xs">
           {owner ? (
@@ -269,68 +307,29 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
           </div>
 
           <div className="mt-5">
-            <label className="label">Town environment</label>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {ENVIRONMENTS.map((e) => (
-                <button
-                  key={e.id}
-                  onClick={() => setEnvironment(e.id)}
-                  className={`rounded-xl border p-2.5 text-left text-xs transition ${environment === e.id ? "border-violet-400/60 bg-violet-500/15" : "border-white/10 bg-white/5 hover:bg-white/10"}`}
-                >
-                  <span className="block font-bold">{e.label}</span>
-                  <span className="text-white/40">{e.hint}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-5">
-            <label className="label">Characters ({characters.length}/4)</label>
-            <div className="flex flex-wrap gap-2">
-              {CHARACTER_OPTIONS.map((c) => (
-                <button key={c.id} onClick={() => toggleCharacter(c.id)} className={`chip ${characters.includes(c.id) ? "chip-active" : ""}`}>
-                  <span className="h-2 w-2 rounded-full" style={{ background: c.color }} /> {c.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {characters.length > 0 && (
-            <div className="mt-3 space-y-2">
-              <label className="label">Character role / outfit</label>
-              {characters.map((id) => {
-                const c = CHARACTER_OPTIONS.find((x) => x.id === id);
-                if (!c) return null;
+            <label className="label">Length</label>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {LENGTH_PRESETS.map((p) => {
+                const locked = p.durationSec > maxDuration;
                 return (
-                  <div key={id} className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
-                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: c.color }} />
-                    <span className="w-20 shrink-0 truncate text-xs font-semibold">{c.name}</span>
-                    <select
-                      className="select !py-1.5 !text-xs"
-                      value={roles[id] || defaultRole(characters.indexOf(id))}
-                      onChange={(e) => setRoles((r) => ({ ...r, [id]: e.target.value }))}
-                      aria-label={`Role for ${c.name}`}
-                    >
-                      {ROLES.map((r) => (
-                        <option key={r.id} value={r.id}>{r.label}</option>
-                      ))}
-                    </select>
-                  </div>
+                  <button
+                    key={p.id}
+                    type="button"
+                    disabled={locked}
+                    onClick={() => setLength(p.id)}
+                    title={locked ? `Your plan allows videos up to ${maxDuration}s.` : p.hint}
+                    className={`rounded-xl border p-2.5 text-left text-xs transition ${length === p.id && !locked ? "border-violet-400/60 bg-violet-500/15" : "border-white/10 bg-white/5 hover:bg-white/10"} ${locked ? "cursor-not-allowed opacity-35" : ""}`}
+                  >
+                    <span className="block font-bold">{p.label}</span>
+                    <span className="text-white/45">{p.hint}</span>
+                  </button>
                 );
               })}
-              <p className="text-xs text-white/35">The AI dresses and animates each character to fit the story.</p>
             </div>
-          )}
+            <p className="mt-2 text-xs text-white/35">The AI chooses the exact scene count and cut timing for this length.</p>
+          </div>
 
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="label">Length</label>
-              <div className="flex flex-wrap gap-1.5">
-                {DURATIONS.filter((d) => d <= maxDuration).map((d) => (
-                  <button key={d} onClick={() => setDuration(d)} className={`chip ${duration === d ? "chip-active" : ""}`}>{durationLabel(d)}</button>
-                ))}
-              </div>
-            </div>
             <div>
               <label className="label">Aspect ratio</label>
               <div className="flex flex-wrap gap-1.5">
@@ -345,7 +344,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
                 {VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
               </select>
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="label">Render engine</label>
               <select className="select" value={engine} onChange={(e) => setEngine(e.target.value)}>
                 <option value="builtin">Built-in town renderer (fast, no extra cost)</option>
@@ -358,7 +357,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
           <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
             <div>
               <p className="text-xs font-semibold">Viral hook caption</p>
-              <p className="text-[0.7rem] text-white/40">On = short white captions, 5-7 words per scene. Off = no on-screen hook captions.</p>
+              <p className="text-[0.7rem] text-white/40">On = short centered white captions, 5-7 words per scene, synced to dramatic slow-motion cuts. Off = no on-screen hook captions.</p>
             </div>
             <button
               type="button"
@@ -370,6 +369,83 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
               <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${hookCaptions ? "left-[1.4rem]" : "left-0.5"}`} />
             </button>
           </div>
+
+          {/* The AI infers town, characters and outfits from the prompt. Manual picks live here. */}
+          <details className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-bold text-white/70">
+              <span>Advanced / Optional — town, characters and outfits</span>
+              <ChevronDown size={15} className="text-white/40" />
+            </summary>
+            <p className="mt-2 text-[0.7rem] text-white/40">Leave these on Auto. The AI reads your prompt and picks the matching town, characters and outfits.</p>
+
+            <div className="mt-4">
+              <label className="label">Town environment</label>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => setEnvironment("auto")}
+                  className={`rounded-xl border p-2.5 text-left text-xs transition ${environment === "auto" ? "border-violet-400/60 bg-violet-500/15" : "border-white/10 bg-white/5 hover:bg-white/10"}`}
+                >
+                  <span className="block font-bold">Auto (from prompt)</span>
+                  <span className="text-white/40">AI picks the best town</span>
+                </button>
+                {ENVIRONMENTS.map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={() => setEnvironment(e.id)}
+                    className={`rounded-xl border p-2.5 text-left text-xs transition ${environment === e.id ? "border-violet-400/60 bg-violet-500/15" : "border-white/10 bg-white/5 hover:bg-white/10"}`}
+                  >
+                    <span className="block font-bold">{e.label}</span>
+                    <span className="text-white/40">{e.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <div className="flex items-center justify-between gap-2">
+                <label className="label !mb-0">Characters (optional · {characters.length}/4)</label>
+                {characters.length > 0 && (
+                  <button type="button" onClick={clearCharacters} className="text-[0.7rem] font-semibold text-cyan-300 hover:text-cyan-200">Use auto</button>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {CHARACTER_OPTIONS.map((c) => (
+                  <button key={c.id} type="button" onClick={() => toggleCharacter(c.id)} className={`chip ${characters.includes(c.id) ? "chip-active" : ""}`}>
+                    <span className="h-2 w-2 rounded-full" style={{ background: c.color }} /> {c.name}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[0.7rem] text-white/40">{characters.length ? "Selected characters override the automatic cast." : "Auto: the AI picks characters and outfits from your prompt."}</p>
+            </div>
+
+            {characters.length > 0 && (
+              <div className="mt-3 space-y-2">
+                <label className="label">Character role / outfit</label>
+                {characters.map((id) => {
+                  const c = CHARACTER_OPTIONS.find((x) => x.id === id);
+                  if (!c) return null;
+                  return (
+                    <div key={id} className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: c.color }} />
+                      <span className="w-20 shrink-0 truncate text-xs font-semibold">{c.name}</span>
+                      <select
+                        className="select !py-1.5 !text-xs"
+                        value={roles[id] || defaultRole(characters.indexOf(id))}
+                        onChange={(e) => setRoles((r) => ({ ...r, [id]: e.target.value }))}
+                        aria-label={`Role for ${c.name}`}
+                      >
+                        {ROLES.map((r) => (
+                          <option key={r.id} value={r.id}>{r.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </details>
 
           {error && <p className="mt-4 flex items-center gap-2 rounded-xl border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-200"><AlertTriangle size={16} /> {error}</p>}
 
@@ -399,20 +475,21 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
 
             {video && !done && !failed && (
               <div className="rounded-2xl border border-white/10 bg-black/30 p-5">
-                <div className="mb-2 flex items-center justify-between text-sm">
-                  <span className="font-semibold">{video.stage || "Working"}</span>
+                <div className="mb-2 flex items-center justify-between gap-3 text-sm">
+                  <span className="font-semibold">{video.status === "QUEUED" ? "Queued" : activeStage?.name || video.stage || "Working"}</span>
                   <span className="text-white/50">{video.progress}%</span>
                 </div>
                 <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.max(3, video.progress)}%` }} /></div>
-                <p className="mt-3 text-xs text-white/45">Elapsed {elapsed}s · estimated finish {Math.max(5, 110 - elapsed)}s</p>
+                <p className="mt-3 text-xs text-white/45">Elapsed {elapsed}s · Stage {(activeStage?.index ?? 0) + 1} of {RENDER_STAGES.length}</p>
                 <ul className="mt-4 space-y-2 text-xs text-white/50">
-                  {["Story and camera plan", "3D town and characters", "Cinematic camera moves", "Soundtrack and captions", "MP4 render"].map((s, i) => {
-                    const reached = video.progress >= [5, 30, 55, 80, 95][i];
-                    const active = !reached && video.progress >= [0, 15, 40, 70, 90][i];
+                  {RENDER_STAGES.map((s, i) => {
+                    const reached = video.progress >= s.to;
+                    const active = !reached && video.status === "PROCESSING" && video.progress >= s.from;
                     return (
-                      <li key={s} className="flex items-center gap-2">
-                        {reached ? <CheckCircle2 size={14} className="text-emerald-400" /> : <span className={`h-3 w-3 rounded-full border ${active ? "border-cyan-300 bg-cyan-400/40" : "border-white/20"}`} />}
-                        {s}
+                      <li key={s.name} className={`flex items-center gap-2 ${active ? "text-white" : ""}`}>
+                        {reached ? <CheckCircle2 size={14} className="shrink-0 text-emerald-400" /> : <span className={`h-3 w-3 shrink-0 rounded-full border ${active ? "border-cyan-300 bg-cyan-400/40" : "border-white/20"}`} />}
+                        <span>{s.name}</span>
+                        <span className="ml-auto shrink-0 text-[0.65rem] text-white/30">{i + 1}</span>
                       </li>
                     );
                   })}
@@ -430,11 +507,8 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
             {failed && (
               <div className={`rounded-2xl border p-5 ${cancelled ? "border-amber-400/30 bg-amber-500/10" : "border-red-400/30 bg-red-500/10"}`}>
                 <p className={`font-semibold ${cancelled ? "text-amber-200" : "text-red-200"}`}>{cancelled ? "Generation cancelled" : "Generation failed"}</p>
-                <p className={`mt-1 text-sm ${cancelled ? "text-amber-200/70" : "text-red-200/70"}`}>{video?.error || "Unknown error."}</p>
-                <button className="btn btn-ghost mt-3" onClick={async () => {
-                  const r = await fetch(`/api/videos/${video!.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "retry" }) });
-                  if (r.ok) { setBusy(true); startedAt.current = Date.now(); setVideo({ ...video!, status: "QUEUED", progress: 0, stage: "Queued", error: null }); }
-                }}>Try again</button>
+                <p className={`mt-1 whitespace-pre-wrap text-sm ${cancelled ? "text-amber-200/70" : "text-red-200/70"}`}>{video?.error || "Unknown error."}</p>
+                <button className="btn btn-ghost mt-3" onClick={retryJob}>Retry</button>
               </div>
             )}
 

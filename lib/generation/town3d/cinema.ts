@@ -100,8 +100,8 @@ export function directScene(opts: {
   const cast = opts.cast.length ? opts.cast : [];
   const first = cast[0];
   const second = cast[1];
-  const roleA: RoleId = "POPULAR_RICH";
-  const roleB: RoleId = "LONELY_STRUGGLING";
+  const roleA: RoleId = (first?.spec.role as RoleId) || "POPULAR_RICH";
+  const roleB: RoleId = (second?.spec.role as RoleId) || "LONELY_STRUGGLING";
   const a = first ? spec(first, 0, roleA) : { color: "#7c3aed", look: "kid", role: roleA, skin: 0.2 } as AvatarSpec;
   const b = second ? spec(second, 1, roleB) : { color: "#ff5fa2", look: "girl", role: roleB, skin: 0.55 } as AvatarSpec;
   const face: FaceId = opts.expression ?? (preset === "FLASHBACK_ORBIT" ? "happy" : "sad");

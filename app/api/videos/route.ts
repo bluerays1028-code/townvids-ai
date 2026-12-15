@@ -5,7 +5,8 @@ import { checkQuota, usageSummary } from "@/lib/limits";
 import { rateLimit } from "@/lib/ratelimit";
 import { kickIfNoWorker } from "@/lib/generation/runner";
 import { getPlan } from "@/lib/plans";
-import { DURATIONS, ROLES, VOICES } from "@/lib/presets";
+import { DURATIONS, LENGTH_PRESETS, STYLES, VOICES } from "@/lib/presets";
+import { inferProduction } from "@/lib/generation/infer";
 
 export const runtime = "nodejs";
 
@@ -58,21 +59,30 @@ export async function POST(req: Request) {
   const prompt = String(body.prompt || "").trim();
   if (prompt.length < 8) return NextResponse.json({ error: "Describe your video idea in at least 8 characters." }, { status: 400 });
 
-  const style = String(body.style || "comedy");
-  const environment = String(body.environment || "brookhaven");
-  const characters = Array.isArray(body.characters) ? body.characters.slice(0, 4).map(String) : ["cody", "mia"];
+  const style = STYLES.some((s) => s.id === body.style) ? String(body.style) : "inthistown";
   const aspectRatio = ["9:16", "16:9", "1:1"].includes(body.aspectRatio) ? body.aspectRatio : "9:16";
   const voice = VOICES.some((v) => v.id === body.voice) ? String(body.voice) : "narrator";
   const rolesRaw = body.roles && typeof body.roles === "object" ? (body.roles as Record<string, unknown>) : {};
-  const roles: Record<string, string> = {};
-  for (const [key, value] of Object.entries(rolesRaw)) {
-    if (typeof value === "string" && ROLES.some((r) => r.id === value)) roles[String(key)] = value;
-  }
+  // The Generator is prompt-first. Environment, characters and outfits are
+  // inferred from the prompt unless the user set a valid override.
+  const inferred = inferProduction(prompt, {
+    environment: typeof body.environment === "string" ? body.environment : undefined,
+    characters: Array.isArray(body.characters) ? body.characters.map(String) : undefined,
+    roles: rolesRaw,
+  });
+  const environment = inferred.environment;
+  const characters = inferred.characters;
+  const roles = inferred.roles;
   // Hook captions are on by default; only an explicit false turns them off.
   const hookCaptions = body.hookCaptions === undefined || body.hookCaptions === null ? true : Boolean(body.hookCaptions);
   const engine = ["auto", "builtin", "ai"].includes(body.engine) ? body.engine : "builtin";
-  let durationSec = parseInt(body.durationSec, 10) || 30;
-  if (!DURATIONS.includes(durationSec as (typeof DURATIONS)[number])) durationSec = 30;
+  const preset = LENGTH_PRESETS.find((p) => p.id === body.length);
+  const allowedDurations = new Set<number>([
+    ...DURATIONS,
+    ...LENGTH_PRESETS.map((p) => p.durationSec),
+  ]);
+  let durationSec = preset ? preset.durationSec : parseInt(body.durationSec, 10) || 30;
+  if (!allowedDurations.has(durationSec)) durationSec = preset ? preset.durationSec : 30;
 
   try {
     const { plan } = await checkQuota(user.id, { durationSec });

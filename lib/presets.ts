@@ -63,8 +63,23 @@ export const ASPECTS = [
 
 export const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 300] as const;
 
+/** Three rough length presets for the prompt-first Generator. */
+export const LENGTH_PRESETS = [
+  { id: "short", label: "Short (~15–20s)", hint: "3–4 fast-paced scenes", durationSec: 20, scenes: 4 },
+  { id: "medium", label: "Medium (~30–45s)", hint: "6–8 scenes · standard viral story", durationSec: 42, scenes: 7 },
+  { id: "long", label: "Long (~60s+)", hint: "10–12 scenes · full dramatic arc", durationSec: 72, scenes: 11 },
+] as const;
+
+export type LengthPresetId = (typeof LENGTH_PRESETS)[number]["id"];
+
+export function lengthPreset(id: string) {
+  return LENGTH_PRESETS.find((p) => p.id === id);
+}
+
 /** One scene for each 5-8 seconds of video (about 7 seconds per scene). */
 export function targetSceneCount(durationSec: number): number {
+  const preset = LENGTH_PRESETS.find((p) => p.durationSec === durationSec);
+  if (preset) return preset.scenes;
   const d = Math.max(15, Math.min(300, Number(durationSec) || 30));
   return Math.max(3, Math.round(d / 7));
 }

@@ -12,6 +12,7 @@ import { resolveCast } from "./cast";
 import { aspectSize, voiceEdge, defaultRole } from "../presets";
 import { renderTownMovie } from "./town3d/movie";
 import { sceneDurations } from "./town3d/movie";
+import { renderStagePercent } from "../stages";
 import type { RoleId } from "./town3d/avatar";
 
 export type RenderResult = {
@@ -120,9 +121,10 @@ export async function renderVideo(opts: {
       onWarning: opts.onWarning,
       isCancelled: opts.isCancelled,
       progress: async (stage, percent) => {
-        await opts.progress?.(stage, Math.round(10 + percent * 0.84));
+        await opts.progress?.(stage, renderStagePercent(percent));
       },
     });
+    await opts.progress?.("Adding voiceover, music & viral captions", 99);
     if (!(await hasAudioStream(rendered.filePath))) {
       throw new Error("3D render finished without an audio stream");
     }
@@ -150,8 +152,9 @@ export async function renderVideo(opts: {
     };
   }
   const work = await fs.mkdtemp(path.join(STORAGE, "tmp", "job-"));
+  try {
   const report = async (stage: string, percent: number) => {
-    await opts.progress?.(stage, percent);
+    await opts.progress?.(stage, renderStagePercent(percent));
   };
 
   const cast = resolveCast(opts.castIds);
@@ -364,6 +367,10 @@ export async function renderVideo(opts: {
     engine: "builtin-townwriter-v1",
     renderedLines: timed.length,
   };
+  } finally {
+    // Always remove frame images, audio chunks and intermediates after encoding.
+    await fs.rm(work, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 export async function actualDuration(file: string) {
