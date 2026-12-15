@@ -18,7 +18,7 @@ import { JobCancelledError, isJobCancelled } from "../cancel";
 import { sanitizeScript } from "../text";
 import { buildVoiceTimeline, ENVELOPE_FPS, writeStoryAudio, type VoiceLine, type VoiceTimeline } from "./narration";
 import type { Script } from "../story";
-import { buildAvatar, type RoleId } from "./avatar";
+import { buildAvatar, prewarmAvatars, type RoleId } from "./avatar";
 import { directScene, type BeatDirection, type CharacterSeed } from "./cinema";
 import { groundShadow, mul, add, norm, type Vec3 } from "./geom";
 import {
@@ -35,7 +35,7 @@ import {
   type Frame,
   type Grade,
 } from "./renderer";
-import { buildTown, buildTownCached, lampPools, wetStreaks, type Town, type TownVariant } from "./world";
+import { buildTown, buildTownCached, prewarmTownCache, lampPools, wetStreaks, type Town, type TownVariant } from "./world";
 import { buildCaption, blendCaption, type CaptionOverlay } from "./captions";
 import { buildSoundtrack } from "./soundtrack";
 
@@ -206,14 +206,18 @@ async function renderFrameInto(opts: {
 
   // characters (the active speaker gets lip-sync mouth motion and a hand gesture)
   const shadows = [];
-  for (const shot of shots) {
+  for (let si = 0; si < shots.length; si++) {
+    const shot = shots[si];
     const isSpeaker = Boolean(opts.speakerName && shot.name && shot.name.toLowerCase() === opts.speakerName.toLowerCase());
     const state = isSpeaker
       ? { ...shot.state, mouthOpen: opts.mouthOpen ?? 0, talking: (opts.mouthOpen ?? 0) > 0.02 }
       : shot.state;
     const mesh = buildAvatar(shot.spec, state);
     drawTris(frame, cam, mesh, env);
-    shadows.push(...groundShadow(shot.state.pos[0], shot.state.pos[2], shot.state.pose === "sit" ? 0.85 : 0.95, 0.55, 0.34));
+    // Main characters get full contact shadows; background extras skip them.
+    if (si < 2 && (shot.state.scale ?? 1) >= 0.9) {
+      shadows.push(...groundShadow(shot.state.pos[0], shot.state.pos[2], shot.state.pose === "sit" ? 0.85 : 0.95, 0.55, 0.34));
+    }
   }
   drawTris(frame, cam, shadows, env, true);
   drawTris(frame, cam, lampPools(opts.town.lamps, dir.night), env, true);
@@ -407,8 +411,18 @@ async function renderFrameRange(p: {
   const { plan, W, H, fps, script, captionsOn } = p;
   const { dirs, starts, durations, total, dissolve: DISSOLVE } = plan;
 
+  // Pre-load every reusable town asset and character rig once, before frames.
   // Town meshes depend only on environment, weather and time of day, so the
   // same static town is reused across every matching scene and chunk.
+  prewarmTownCache(dirs.map((dir) => ({ variant: dir.variant, night: dir.night, rain: dir.rain > 0.4 })));
+  const rigSpecs = new Map<string, MovieCast["spec"]>();
+  for (const dir of dirs) {
+    for (const shot of dir.avatars(0, 0)) {
+      rigSpecs.set(`${shot.spec.color}|${shot.spec.look}|${shot.spec.role}|${shot.spec.skin ?? 0.35}`, shot.spec);
+    }
+  }
+  prewarmAvatars([...rigSpecs.values()]);
+
   const townCache = new Map<string, Town>();
   const townFor = (dir: BeatDirection) => {
     const key = `${dir.variant}|${dir.night ? 1 : 0}|${dir.rain > 0.4 ? 1 : 0}`;
@@ -617,6 +631,47 @@ export async function renderTownChunk(
   return { file: job.outFile, thumb, frames: end - start };
 }
 
+/** Splits the timeline into up to `jobs` batches, aligned to scene cuts. */
+function chunkRanges(plan: Plan, fps: number, jobs: number): { start: number; end: number }[] {
+  const sceneCount = plan.starts.length;
+  if (sceneCount >= jobs && jobs > 1) {
+    const starts = plan.starts.map((s) => Math.max(0, Math.min(plan.frames, Math.round(s * fps))));
+    const ends = plan.starts.map((s, i) => (i + 1 < sceneCount ? Math.max(starts[i], Math.min(plan.frames, Math.round((plan.starts[i + 1]) * fps))) : plan.frames));
+    // Greedy balanced groups of complete scenes.
+    const ranges: { start: number; end: number }[] = [];
+    let current = 0;
+    let currentStart = starts[0] ?? 0;
+    for (let i = 0; i < sceneCount; i++) {
+      const remainingScenes = sceneCount - i;
+      const remainingJobs = jobs - ranges.length;
+      const shouldClose = current > 0 && (remainingJobs <= 1 || current >= Math.ceil(plan.frames / jobs) || remainingScenes <= remainingJobs);
+      if (shouldClose) {
+        ranges.push({ start: currentStart, end: ends[i - 1] });
+        current = 0;
+        currentStart = starts[i];
+      }
+      current += ends[i] - starts[i];
+      if (ranges.length === jobs - 1) {
+        ranges.push({ start: currentStart, end: plan.frames });
+        return ranges.filter((r) => r.end > r.start);
+      }
+    }
+    if (current > 0) ranges.push({ start: currentStart, end: plan.frames });
+    const clean = ranges.filter((r) => r.end > r.start);
+    if (clean.length) return clean;
+  }
+  const ranges: { start: number; end: number }[] = [];
+  const base = Math.floor(plan.frames / jobs);
+  const extra = plan.frames % jobs;
+  let cursor = 0;
+  for (let i = 0; i < jobs; i++) {
+    const len = base + (i < extra ? 1 : 0);
+    ranges.push({ start: cursor, end: cursor + len });
+    cursor += len;
+  }
+  return ranges;
+}
+
 export function townRenderJobs(frameCount: number): number {
   const envJobs = parseInt(process.env.TOWN_RENDER_JOBS || "", 10);
   const cpus = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
@@ -751,15 +806,9 @@ async function renderParallel(
   const workDir = await fs.mkdtemp(path.join(outDir, ".townchunks-"));
   const thumbFrame = Math.round(fps * 1.2);
 
-  const ranges: { start: number; end: number }[] = [];
-  const base = Math.floor(plan.frames / jobs);
-  const extra = plan.frames % jobs;
-  let cursor = 0;
-  for (let i = 0; i < jobs; i++) {
-    const len = base + (i < extra ? 1 : 0);
-    ranges.push({ start: cursor, end: cursor + len });
-    cursor += len;
-  }
+  // Split frame ranges in scene-aligned parallel batches when possible so each
+  // chunk builds and caches only the scenes it renders.
+  const ranges = chunkRanges(plan, fps, jobs);
 
   const __p0 = Date.now();
   const children: ChildProcess[] = [];

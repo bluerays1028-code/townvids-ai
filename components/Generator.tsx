@@ -468,7 +468,7 @@ export function Generator({ plan, usage, owner }: { plan: PlanProp; usage: Usage
                 <div className="px-6">
                   <Play size={28} className="mx-auto text-white/25" />
                   <p className="mt-3 text-sm text-white/45">Your video appears here when it is ready.</p>
-                  <p className="mt-1 text-xs text-white/25">3D render: 3–8 minutes at 1080x1920, 60fps</p>
+                  <p className="mt-1 text-xs text-white/25">3D render: 3–10 minutes at 1080x1920, 60fps</p>
                 </div>
               </div>
             )}

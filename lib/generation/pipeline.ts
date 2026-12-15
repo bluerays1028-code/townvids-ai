@@ -57,6 +57,17 @@ export async function processVideo(videoId: string) {
     await logError("Render worker warning", { videoId, stage: lastStage, message: message.slice(0, 3500) });
   };
 
+  // Heartbeat: while 3D scenes and voices are being built the worker can be
+  // busy for minutes without a percent change. Ping the job monitor every
+  // 15 seconds so the watchdog knows the job is alive.
+  const heartbeatMs = 15000;
+  const heartbeat = setInterval(() => {
+    db.video
+      .updateMany({ where: { id: videoId, status: "PROCESSING" }, data: { heartbeatAt: new Date() } })
+      .catch(() => undefined);
+  }, heartbeatMs);
+  if (typeof heartbeat.unref === "function") heartbeat.unref();
+
   try {
     const apiKey = await getSecret("gen.openaiKey");
     const baseUrl = settings["gen.openaiBaseUrl"];
@@ -206,6 +217,8 @@ export async function processVideo(videoId: string) {
       where: { id: videoId, status: "PROCESSING" },
       data: { status: "FAILED", error: shown, stage: "Failed", progress: 100, completedAt: new Date() },
     });
+  } finally {
+    clearInterval(heartbeat);
   }
 }
 

@@ -317,7 +317,7 @@ type AvatarParts = {
  * this character. The per-frame step only places these parts.
  */
 const partsCache = new Map<string, AvatarParts>();
-const PARTS_CACHE_MAX = 48;
+const PARTS_CACHE_MAX = 128;
 
 function avatarParts(spec: AvatarSpec, face: FaceId): AvatarParts {
   const key = `${spec.color}|${spec.look}|${spec.role}|${spec.skin ?? 0.35}|${face}`;
@@ -376,6 +376,17 @@ function avatarParts(spec: AvatarSpec, face: FaceId): AvatarParts {
   }
   partsCache.set(key, parts);
   return parts;
+}
+
+/** Pre-builds body rigs for a whole cast and its faces, so frames reuse them. */
+export function prewarmAvatars(specs: AvatarSpec[], faces: FaceId[] = ["happy", "neutral", "sad", "teary", "regret"]) {
+  const seen = new Set<string>();
+  for (const spec of specs) {
+    const key = `${spec.color}|${spec.look}|${spec.role}|${spec.skin ?? 0.35}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const face of faces) avatarParts(spec, face);
+  }
 }
 
 export function buildAvatar(spec: AvatarSpec, state: AvatarState): Mesh {

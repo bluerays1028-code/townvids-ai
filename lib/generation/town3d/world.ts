@@ -126,12 +126,12 @@ function streetLamp(x: number, z: number, facing: number, p: Palette): { mesh: M
   const metal = color("#3c4048");
   const h = 7.2;
   const out: Mesh = [];
-  out.push(...place(cylinder(0.16, h, metal, 8), trs([x, h / 2, z])));
+  out.push(...place(cylinder(0.16, h, metal, 6), trs([x, h / 2, z])));
   out.push(...place(box(0.5, 0.35, 0.5, shade(metal, 0.7)), trs([x, 0.18, z])));
   out.push(...place(box(1.5, 0.16, 0.16, metal), trs([x + facing * 0.72, h - 0.1, z])));
   out.push(...place(box(0.78, 0.2, 0.46, shade(metal, 0.9)), trs([x + facing * 1.4, h - 0.22, z])));
   out.push(...place(box(0.62, 0.1, 0.34, p.night ? color("#ffe6b4") : color("#dfe6f0"), p.night ? 1.4 : 0.15), trs([x + facing * 1.4, h - 0.32, z])));
-  if (p.night) out.push(...place(sphere(0.3, color("#ffe9bc"), 8, 6, 1.3), trs([x + facing * 1.4, h - 0.34, z])));
+  if (p.night) out.push(...place(sphere(0.3, color("#ffe9bc"), 6, 4, 1.3), trs([x + facing * 1.4, h - 0.34, z])));
   return {
     mesh: out,
     light: { pos: [x + facing * 1.4, h - 0.4, z], radius: p.night ? 60 : 0, color: color("#ffd9a0"), strength: p.night ? 0.9 : 0 },
@@ -139,12 +139,13 @@ function streetLamp(x: number, z: number, facing: number, p: Palette): { mesh: M
 }
 
 function tree(x: number, z: number, s: number, p: Palette, rnd: () => number): Mesh {
+  // Background prop: low-poly canopy and trunk, enough for the town silhouette.
   const out: Mesh = [];
-  out.push(...place(cylinder(0.22 * s, 3.6 * s, p.trunk, 7), trs([x, 1.8 * s, z])));
+  out.push(...place(cylinder(0.22 * s, 3.6 * s, p.trunk, 6), trs([x, 1.8 * s, z])));
   const leaf = p.leaf[Math.floor(rnd() * p.leaf.length)];
-  out.push(...place(sphere(1.55 * s, leaf, 9, 7, 0, [1.05, 0.85, 1.05]), trs([x, 4.3 * s, z])));
-  out.push(...place(sphere(1.1 * s, shade(leaf, 1.12), 8, 6), trs([x + 0.7 * s, 4.9 * s, z - 0.3 * s])));
-  out.push(...place(sphere(0.9 * s, shade(leaf, 0.94), 8, 6), trs([x - 0.8 * s, 4.7 * s, z + 0.4 * s])));
+  out.push(...place(sphere(1.55 * s, leaf, 7, 5, 0, [1.05, 0.85, 1.05]), trs([x, 4.3 * s, z])));
+  out.push(...place(sphere(1.1 * s, shade(leaf, 1.12), 6, 4), trs([x + 0.7 * s, 4.9 * s, z - 0.3 * s])));
+  out.push(...place(sphere(0.9 * s, shade(leaf, 0.94), 6, 4), trs([x - 0.8 * s, 4.7 * s, z + 0.4 * s])));
   return out;
 }
 
@@ -198,9 +199,9 @@ function downtown(p: Palette, rnd: () => number): Mesh {
     const d = 10;
     const base = color("#4a5162");
     out.push(...place(box(w, h, d, base), trs([x, h / 2, -22])));
-    for (let fy = 2; fy < h - 1.5; fy += 2.6) {
-      for (let fx = -w / 2 + 1.2; fx < w / 2 - 1; fx += 2.1) {
-        out.push(...place(box(1.5, 1.4, 0.15, windowGlow(p.night, rnd() > 0.35), p.night ? 0.5 : 0), trs([x + fx, fy, -16.9])));
+    for (let fy = 2; fy < h - 1.5; fy += 3.4) {
+      for (let fx = -w / 2 + 1.2; fx < w / 2 - 1; fx += 3.2) {
+        out.push(...place(box(1.8, 1.7, 0.15, windowGlow(p.night, rnd() > 0.35), p.night ? 0.5 : 0), trs([x + fx, fy, -16.9])));
       }
     }
   }
@@ -270,6 +271,17 @@ export function buildTownCached(opts: { variant: TownVariant; night: boolean; se
   return town;
 }
 
+/** Pre-builds and caches the town meshes a job will need, before frames start. */
+export function prewarmTownCache(keys: { variant: TownVariant; night: boolean; rain: boolean }[]) {
+  const seen = new Set<string>();
+  for (const k of keys) {
+    const id = `${k.variant}|${k.night ? 1 : 0}|${k.rain ? 1 : 0}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    buildTownCached({ variant: k.variant, night: k.night, seed: 101, rain: k.rain });
+  }
+}
+
 export function buildTown(opts: { variant: TownVariant; night: boolean; seed: number; rain?: boolean }): Town {
   const p: Palette = opts.night ? NIGHT : DAY;
   const rnd = mulberry32(opts.seed || 7);
@@ -285,8 +297,8 @@ export function buildTown(opts: { variant: TownVariant; night: boolean; seed: nu
     const zc = side * 8.4;
     solid.push(...place(box(140, 0.36, 5.2, p.walk), trs([0, 0.18, zc])));
     solid.push(...place(box(140, 0.36, 0.34, p.curb), trs([0, 0.18, side * 5.85])));
-    // paving seams
-    for (let x = -68; x < 68; x += 2.2) {
+    // paving seams (coarse step keeps the background prop triangle count low)
+    for (let x = -68; x < 68; x += 4.4) {
       solid.push(...place(box(0.06, 0.02, 4.9, shade(p.walk, 0.9)), trs([x, 0.37, zc])));
     }
     // lawn strips

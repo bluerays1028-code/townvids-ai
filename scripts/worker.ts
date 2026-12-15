@@ -37,11 +37,14 @@ async function tick() {
   const settings = await getSettings(true);
   await setSetting("worker.lastSeen", new Date().toISOString());
 
-  // Watchdog: a job that makes no progress for 3 minutes is marked FAILED
+  // Watchdog: a job that makes no progress for 10 minutes is marked FAILED
   // with a clear message, so the UI shows an error and a Retry button instead
   // of hanging forever. Long videos keep updating heartbeatAt, so they are
   // never touched. WORKER_STALL_MS or gen.stallMs can change the wait.
-  const stallMs = Math.max(60000, parseInt(settings["gen.stallMs"] || process.env.WORKER_STALL_MS || "180000", 10) || 180000);
+  // The old 3-minute default ("180000") is treated as the new 10-minute default.
+  const storedStall = settings["gen.stallMs"];
+  const stallRaw = process.env.WORKER_STALL_MS || (storedStall && storedStall !== "180000" ? storedStall : "600000");
+  const stallMs = Math.max(60000, parseInt(stallRaw, 10) || 600000);
   const processing = await db.video.findMany({
     where: { status: "PROCESSING" },
     select: { id: true, startedAt: true, heartbeatAt: true, stage: true },

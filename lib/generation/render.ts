@@ -234,9 +234,11 @@ export async function renderVideo(opts: {
   const total = Math.min(900, cursor + 0.6);
 
   await report("Animating town scenes", 35);
-  const segFiles: string[] = [];
+  const segFiles: string[] = new Array(script.scenes.length).fill("");
   const totalScenes = script.scenes.length;
-  for (let i = 0; i < totalScenes; i++) {
+  // Render scene batches in parallel instead of one scene at a time.
+  const sceneConcurrency = Math.max(1, Math.min(3, Math.ceil(frameConcurrency() / 2)));
+  await mapLimit(Array.from({ length: totalScenes }, (_, i) => i), sceneConcurrency, async (i) => {
     const scene = script.scenes[i];
     const timing = sceneTimings[i];
     const fps = timing.dur <= 30 ? 24 : timing.dur <= 60 ? 20 : 16;
@@ -265,9 +267,9 @@ export async function renderVideo(opts: {
       "-r", "24", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
       "-pix_fmt", "yuv420p", "-an", seg,
     ], renderTimeoutMs(timing.dur));
-    segFiles.push(seg);
+    segFiles[i] = seg;
     await report(`Scene ${i + 1}/${totalScenes} ready`, 35 + Math.round((30 * (i + 1)) / totalScenes));
-  }
+  });
 
   const listFile = path.join(work, "list.txt");
   await fs.writeFile(listFile, segFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"));
