@@ -67,6 +67,10 @@ export type AvatarState = {
   regret?: number;
   /** 0..1: looks down at the end of a beat. */
   downcast?: number;
+  /** 0..1: lip-sync mouth opening driven by the speaker's voice envelope. */
+  mouthOpen?: number;
+  /** True while this character is speaking, used for small hand gestures. */
+  talking?: boolean;
 };
 
 const SKIN: RGB[] = [color("#f4c797"), color("#e2ab7c"), color("#c98d62"), color("#a86c45"), color("#7a4a2e"), color("#f7d9b8")];
@@ -423,18 +427,32 @@ export function buildAvatar(spec: AvatarSpec, state: AvatarState): Mesh {
   // arms: pivot at the shoulder
   const shoulderY = 1.74;
   const waveArm = pose === "wave" ? -2.35 + Math.sin(t * 7) * 0.18 : 0;
+  const talkGesture = state.talking && !walk ? 0.16 + Math.sin(t * 3.4) * 0.14 : 0;
   const armSwingA = walk ? -swing * 0.5 : Math.sin(t * 1.3) * 0.03;
-  const armSwingB = walk ? swing * 0.5 : -Math.sin(t * 1.3) * 0.03;
+  const armSwingB = walk ? swing * 0.5 : -Math.sin(t * 1.3) * 0.03 + talkGesture * 0.35;
   const armL = place(parts.arm, trs([-1.42, shoulderY, 0], [armSwingA, 0, 0.06]));
-  const armR = place(parts.arm, trs([1.42, shoulderY, 0], [waveArm || armSwingB, 0, waveArm ? -0.35 : -0.06]));
+  const armR = place(parts.arm, trs([1.42, shoulderY, 0], [waveArm || armSwingB, 0, waveArm ? -0.35 : -0.06 - (state.talking ? 0.1 : 0)]));
   out.push(...place(armL, torsoM), ...place(armR, torsoM));
 
   // neck + head
   const headM = trs([0, 2.62, 0], [0, 0, 0]);
-  const headTilt = (state.headPitch ?? 0) + downcast * 0.28 + regret * 0.16;
+  const headTilt = (state.headPitch ?? 0) + downcast * 0.28 + regret * 0.16 + (state.talking ? Math.sin(t * 7.2) * 0.025 : 0);
   const headTurn = (state.headYaw ?? 0) + (pose === "turnAway" ? 0.55 : 0);
   const headGroup = trs([0, 0, 0], [headTilt, headTurn, 0]);
-  out.push(...place(parts.head, mat4Concat(torsoM, headM, headGroup)));
+  const mouthOpen = Math.max(0, Math.min(1, state.mouthOpen ?? (state.talking ? 0.3 + 0.12 * Math.max(0, Math.sin(t * 18)) : 0)));
+  let headMesh: Mesh = parts.head;
+  if (mouthOpen > 0.02) {
+    // Cover the static expression mouth with a skin patch, then draw an open jaw.
+    const mouthH = 0.07 + mouthOpen * 0.3;
+    const skin = SKIN[Math.floor((spec.skin ?? 0.35) * SKIN.length) % SKIN.length];
+    const overlay: Mesh = [
+      ...place(bevelBox(0.7, 0.44, 0.05, skin, 0.02), trs([0, -0.26, 0.668])),
+      ...place(bevelBox(0.34 + mouthOpen * 0.04, mouthH, 0.04, color("#1b1114"), 0.03), trs([0, -0.3, 0.696])),
+      ...place(bevelBox(0.22, 0.05, 0.03, color("#f3c8c1"), 0.02), trs([0, -0.3 + mouthH * 0.16, 0.712])),
+    ];
+    headMesh = [...parts.head, ...overlay];
+  }
+  out.push(...place(headMesh, mat4Concat(torsoM, headM, headGroup)));
 
   // soft contact shadow
   const shadow: Mesh = [];

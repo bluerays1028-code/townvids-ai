@@ -33,6 +33,24 @@ export function voiceFor(look: string, narratorVoice: string) {
   return LOOK_VOICE[look] ?? { voice: narratorVoice, pitch: "+0Hz", rate: "+0%" };
 }
 
+/** Distinct Edge TTS voice for each town character. */
+const CHARACTER_VOICES: Record<string, string> = {
+  cody: "en-US-AndrewNeural",
+  mia: "en-US-JennyNeural",
+  officer: "en-US-BrianNeural",
+  mayor: "en-US-AvaNeural",
+  nana: "en-US-MichelleNeural",
+  bull: "en-US-ChristopherNeural",
+  rich: "en-GB-RyanNeural",
+  npc: "en-US-EricNeural",
+};
+
+/** Voice settings for one speaking character, separate from the narrator voice. */
+export function characterVoice(id: string, look: string | undefined, narratorVoice: string) {
+  const base = voiceFor(look || "adult", narratorVoice);
+  return { ...base, voice: CHARACTER_VOICES[id] ?? base.voice };
+}
+
 export async function synthSpeech(text: string, outFile: string, voice: string, pitch = "+0Hz", rate = "+0%") {
   // Stage and scene tags must never be read aloud by the voice.
   const clean = stripStageTags(text).slice(0, 500);
@@ -129,6 +147,43 @@ export function renderTimeoutMs(durationSec = 60) {
   const env = parseInt(process.env.RENDER_TIMEOUT_MS || "", 10);
   if (Number.isFinite(env) && env > 0) return env;
   return Math.max(600000, Math.round(Math.max(1, durationSec) * 20000));
+}
+
+/**
+ * Reads the real loudness envelope of a voice clip, one value per video frame
+ * (30 per second). Values are 0..1 and drive the lip-sync mouth opening.
+ */
+export async function audioEnvelope(file: string, fps = 30): Promise<number[]> {
+  const bin = ffmpegPath();
+  const pcm = await new Promise<Buffer>((resolve, reject) => {
+    execFile(
+      bin,
+      ["-v", "error", "-i", file, "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"],
+      { timeout: 30000, maxBuffer: 64 * 1024 * 1024, encoding: "buffer" },
+      (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout as unknown as Buffer);
+      },
+    );
+  });
+  const samplesPerFrame = Math.max(1, Math.round(8000 / fps));
+  const frames = Math.max(1, Math.floor(pcm.length / 2 / samplesPerFrame));
+  const raw: number[] = [];
+  let peak = 0;
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    const base = i * samplesPerFrame * 2;
+    for (let s = 0; s < samplesPerFrame; s++) {
+      const v = pcm.readInt16LE(base + s * 2) / 32768;
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / samplesPerFrame);
+    raw.push(rms);
+    if (rms > peak) peak = rms;
+  }
+  if (peak <= 0.0001) return raw.map(() => 0);
+  const gate = peak * 0.08;
+  return raw.map((v) => (v < gate ? 0 : Math.min(1, Math.round((v / peak) * 100) / 100)));
 }
 
 /** True when the MP4 contains at least one audio stream. */

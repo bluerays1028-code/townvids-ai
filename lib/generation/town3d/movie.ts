@@ -16,7 +16,7 @@ import sharp from "sharp";
 import { ffmpeg, ffmpegPath, renderTimeoutMs, videoCodecArgs } from "../media";
 import { JobCancelledError, isJobCancelled } from "../cancel";
 import { sanitizeScript } from "../text";
-import { writeStoryAudio } from "./narration";
+import { buildVoiceTimeline, ENVELOPE_FPS, writeStoryAudio, type VoiceLine, type VoiceTimeline } from "./narration";
 import type { Script } from "../story";
 import { buildAvatar, type RoleId } from "./avatar";
 import { directScene, type BeatDirection, type CharacterSeed } from "./cinema";
@@ -39,7 +39,7 @@ import { buildTown, buildTownCached, lampPools, wetStreaks, type Town, type Town
 import { buildCaption, blendCaption, type CaptionOverlay } from "./captions";
 import { buildSoundtrack } from "./soundtrack";
 
-export type MovieCast = CharacterSeed & { role: RoleId };
+export type MovieCast = CharacterSeed & { role: RoleId; id?: string };
 
 export type TownMovieOptions = {
   script: Script;
@@ -67,6 +67,7 @@ export type TownMovieResult = {
   fps: number;
   scenes: number;
   engine: string;
+  timeline: VoiceTimeline;
 };
 
 /** One parallel chunk job, written to a temp file and read by render-worker.ts. */
@@ -82,6 +83,8 @@ export type TownChunkJob = {
   endFrame: number;
   thumbFile?: string;
   thumbFrame?: number;
+  /** Voice timeline from the parent so every chunk matches scene timing and lip-sync. */
+  timeline?: VoiceTimeline;
 };
 
 const DAY: typeof PALETTE.sunset = {
@@ -125,6 +128,16 @@ function raySun(cam: Camera, W: number, H: number): { x: number; y: number; z: n
   return projectPoint(cam, W, H, p);
 }
 
+/** Turns and tightens the shot toward the character who is talking. */
+function aimCameraAt(cam: Camera, pos: Vec3, strength = 0.58): Camera {
+  const target: Vec3 = [
+    cam.target[0] + (pos[0] - cam.target[0]) * strength,
+    cam.target[1] + (pos[1] + 1.05 - cam.target[1]) * strength,
+    cam.target[2] + (pos[2] - cam.target[2]) * strength,
+  ];
+  return { ...cam, target, fov: cam.fov * (1 - strength * 0.08) };
+}
+
 function buildHeroes(cast: MovieCast[]) {
   return cast.length
     ? cast
@@ -165,11 +178,19 @@ async function renderFrameInto(opts: {
   fade: number;
   W: number;
   H: number;
+  speakerName?: string | null;
+  mouthOpen?: number;
+  speakerFocus?: number;
 }) {
   const { target: frame, direction: dir, p, clock } = opts;
   const W = frame.W;
   const H = frame.H;
-  const cam = dir.camera(p, clock);
+  const shots = dir.avatars(p, clock);
+  let cam = dir.camera(p, clock);
+  const speakingShot = opts.speakerName
+    ? shots.find((s) => s.name && s.name.toLowerCase() === opts.speakerName!.toLowerCase())
+    : undefined;
+  if (speakingShot) cam = aimCameraAt(cam, speakingShot.state.pos, 0.58 * Math.max(0, Math.min(1, opts.speakerFocus ?? 1)));
   const exposure = dir.exposure(p);
   const sun = dir.flare > 0 ? raySun(cam, W, H) : null;
   const env = buildEnv(
@@ -183,11 +204,14 @@ async function renderFrameInto(opts: {
   beginFrame(frame, cam, env);
   drawTris(frame, cam, opts.town.solid, env);
 
-  // characters
-  const shots = dir.avatars(p, clock);
+  // characters (the active speaker gets lip-sync mouth motion and a hand gesture)
   const shadows = [];
   for (const shot of shots) {
-    const mesh = buildAvatar(shot.spec, shot.state);
+    const isSpeaker = Boolean(opts.speakerName && shot.name && shot.name.toLowerCase() === opts.speakerName.toLowerCase());
+    const state = isSpeaker
+      ? { ...shot.state, mouthOpen: opts.mouthOpen ?? 0, talking: (opts.mouthOpen ?? 0) > 0.02 }
+      : shot.state;
+    const mesh = buildAvatar(shot.spec, state);
     drawTris(frame, cam, mesh, env);
     shadows.push(...groundShadow(shot.state.pos[0], shot.state.pos[2], shot.state.pose === "sit" ? 0.85 : 0.95, 0.55, 0.34));
   }
@@ -250,13 +274,14 @@ type Plan = {
   starts: number[];
   dissolve: number;
   dirs: BeatDirection[];
+  lines: VoiceLine[];
   audioOptions: { durationSec: number; cuts: number[]; rain: number; seed: number };
 };
 
-function buildPlan(opts: { script: Script; cast: MovieCast[]; fps: number }): Plan {
+function buildPlan(opts: { script: Script; cast: MovieCast[]; fps: number; timeline?: VoiceTimeline }): Plan {
   const script = opts.script;
   const cast = buildHeroes(opts.cast);
-  const durations = sceneDurations(script);
+  const durations = opts.timeline?.durations?.length ? opts.timeline.durations : sceneDurations(script);
   const total = durations.reduce((a, b) => a + b, 0);
   const frames = Math.max(2, Math.round(total * opts.fps));
   const DISSOLVE = Math.min(0.45, Math.min(...durations.filter(Boolean)) * 0.22);
@@ -290,6 +315,7 @@ function buildPlan(opts: { script: Script; cast: MovieCast[]; fps: number }): Pl
     starts,
     dissolve: DISSOLVE,
     dirs,
+    lines: opts.timeline?.lines ?? [],
     audioOptions: {
       durationSec: total,
       cuts: starts.slice(1),
@@ -307,6 +333,33 @@ function sceneAtFrame(plan: Plan, fps: number, frame: number): number {
     if (t >= plan.starts[s]) i = s;
   }
   return i;
+}
+
+/** Voice line active at time t (binary search over start times). */
+function voiceLineAt(lines: VoiceLine[], t: number): VoiceLine | null {
+  if (!lines.length) return null;
+  let lo = 0;
+  let hi = lines.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid].start <= t) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (found < 0) return null;
+  const line = lines[found];
+  return t < line.end ? line : null;
+}
+
+/** Mouth opening 0..1 from the stored audio envelope of the active line. */
+function envelopeAt(line: VoiceLine, t: number): number {
+  if (!line.envelope.length) return 0;
+  const idx = Math.floor((t - line.start) * ENVELOPE_FPS);
+  return line.envelope[Math.max(0, Math.min(line.envelope.length - 1, idx))] ?? 0;
 }
 
 /** Watches for cancellation while work is in flight. */
@@ -367,12 +420,16 @@ async function renderFrameRange(p: {
     return town;
   };
 
-  // captions: built in parallel, before the frames that need them
+  // captions: one per spoken line and a fallback scene caption, built before frames
   const captionCache = new Map<string, CaptionOverlay | null>();
   if (captionsOn) {
-    const texts = [...new Set(script.scenes.map((s) => (s.caption || "").trim()).filter(Boolean))];
+    const texts = new Set<string>();
+    for (const line of plan.lines) if (line.text.trim()) texts.add(line.text.trim());
+    for (const s of script.scenes) {
+      if (s.caption?.trim() && !(s.lines && s.lines.length)) texts.add(s.caption.trim());
+    }
     await Promise.all(
-      texts.map(async (text) => {
+      [...texts].map(async (text) => {
         captionCache.set(text, await buildCaption(text, W, H));
       }),
     );
@@ -396,6 +453,12 @@ async function renderFrameRange(p: {
     const p01 = Math.min(1, Math.max(0, (t - starts[i]) / dur));
     const fade = Math.min(1, t / 0.45, Math.max(0, (total - t) / 0.7));
     const town = townFor(dir);
+    const activeLine = voiceLineAt(plan.lines, t);
+    const speakerName = activeLine && activeLine.speakerId !== "narrator" ? activeLine.speakerName : null;
+    const mouthOpen = activeLine ? envelopeAt(activeLine, t) : 0;
+    const speakerFocus = activeLine && speakerName
+      ? Math.min(1, Math.max(0, (t - activeLine.start) / 0.3), Math.max(0, (activeLine.end - t) / 0.3))
+      : 0;
     await renderFrameInto({
       target: frameA,
       direction: dir,
@@ -407,6 +470,9 @@ async function renderFrameRange(p: {
       fade,
       W,
       H,
+      speakerName,
+      mouthOpen,
+      speakerFocus,
     });
 
     let frame = frameA;
@@ -424,18 +490,34 @@ async function renderFrameRange(p: {
         fade,
         W,
         H,
+        speakerName,
+        mouthOpen,
+        speakerFocus,
       });
       const w = Math.min(1, Math.max(0, (p01 - (1 - DISSOLVE / dur)) / (DISSOLVE / dur)));
       blendFrames(frameA, frameB, w * w * (3 - 2 * w));
       frame = frameA;
     }
 
-    if (captionsOn && script.scenes[i]?.caption) {
-      const cap = captionCache.get(script.scenes[i].caption!.trim());
-      if (cap) {
-        const inA = Math.min(1, p01 * 6);
-        const outA = Math.min(1, (1 - p01) * 6);
-        blendCaption(frame.rgb, W, H, cap, Math.min(inA, outA));
+    if (captionsOn) {
+      // Captions follow each spoken phrase: narrator and character dialogue.
+      let text = "";
+      let alpha = 0;
+      if (activeLine) {
+        text = activeLine.text;
+        const fadeIn = Math.max(0, Math.min(1, (t - activeLine.start) / 0.1));
+        const fadeOut = Math.max(0, Math.min(1, (activeLine.end - t) / 0.12));
+        alpha = Math.min(fadeIn, fadeOut);
+      } else {
+        const scene = script.scenes[i];
+        if (scene?.caption && !(scene.lines && scene.lines.length)) {
+          text = scene.caption;
+          alpha = Math.min(1, p01 * 6, (1 - p01) * 6);
+        }
+      }
+      if (text && alpha > 0.01) {
+        const cap = captionCache.get(text.trim());
+        if (cap) blendCaption(frame.rgb, W, H, cap, alpha);
       }
     }
 
@@ -479,7 +561,7 @@ export async function renderTownChunk(
   const W = job.width;
   const H = job.height;
   const fps = job.fps;
-  const plan = buildPlan({ script: job.script, cast: job.cast, fps });
+  const plan = buildPlan({ script: job.script, cast: job.cast, fps, timeline: job.timeline });
   await fs.mkdir(path.dirname(job.outFile), { recursive: true });
   const codec = await videoCodecArgs(1);
   const args = [
@@ -548,6 +630,7 @@ async function renderSingle(
   opts: TownMovieOptions,
   plan: Plan,
   report: (stage: string, percent: number) => Promise<void>,
+  audioFile: string,
 ): Promise<TownMovieResult> {
   const W = opts.width;
   const H = opts.height;
@@ -555,24 +638,12 @@ async function renderSingle(
   const thumbFrame = Math.round(fps * 1.2);
   const outDir = path.dirname(opts.outFile);
   await fs.mkdir(outDir, { recursive: true });
-  const workDir = await fs.mkdtemp(path.join(outDir, ".townsingle-"));
   const poller = cancelPoller(opts.isCancelled);
   let proc: ChildProcess | null = null;
   let encoderTimer: NodeJS.Timeout | null = null;
   let timedOut = false;
 
   try {
-    // Soundtrack and voiceover are prepared first, then muxed into the MP4.
-    const soundtrack = buildSoundtrack(plan.audioOptions);
-    const audioFile = await writeStoryAudio({
-      soundtrack,
-      script: opts.script,
-      starts: plan.starts,
-      total: plan.total,
-      voiceId: opts.voice,
-      workDir,
-    });
-
     const codec = await videoCodecArgs();
     const args = [
       "-y",
@@ -626,7 +697,7 @@ async function renderSingle(
         const sceneIdx = sceneAtFrame(plan, fps, doneFrames);
         await report(
           `Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`,
-          15 + Math.round((75 * doneFrames) / plan.frames),
+          25 + Math.round((65 * doneFrames) / plan.frames),
         );
       },
       cancelled: poller.isCancelled,
@@ -650,6 +721,7 @@ async function renderSingle(
       fps,
       scenes: plan.dirs.length,
       engine: "builtin-town3d-v2",
+      timeline: { lines: plan.lines, starts: plan.starts, durations: plan.durations, total: plan.total },
     };
   } catch (e) {
     try {
@@ -661,7 +733,6 @@ async function renderSingle(
   } finally {
     poller.stop();
     if (encoderTimer) clearTimeout(encoderTimer);
-    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -670,6 +741,7 @@ async function renderParallel(
   plan: Plan,
   jobs: number,
   report: (stage: string, percent: number) => Promise<void>,
+  audioFile: string,
 ): Promise<TownMovieResult> {
   const W = opts.width;
   const H = opts.height;
@@ -711,33 +783,6 @@ async function renderParallel(
   };
 
   try {
-    // Soundtrack, narration and captions are prepared while the chunks render.
-    const audioPromise = new Promise<string>((resolve, reject) => {
-      setImmediate(async () => {
-        try {
-          const soundtrack = buildSoundtrack(plan.audioOptions);
-          const audioFile = await writeStoryAudio({
-            soundtrack,
-            script: opts.script,
-            starts: plan.starts,
-            total: plan.total,
-            voiceId: opts.voice,
-            workDir,
-          });
-          resolve(audioFile);
-        } catch (e) {
-          reject(e);
-        }
-      });
-    });
-    const captionPromise = opts.captions
-      ? Promise.all(
-          [...new Set(opts.script.scenes.map((s) => (s.caption || "").trim()).filter(Boolean))].map((text) =>
-            buildCaption(text, W, H),
-          ),
-        )
-      : Promise.resolve();
-
     const workerScript = path.join(process.cwd(), "scripts", "render-worker.ts");
     const chunkDone = new Array<number>(jobs).fill(0);
     const chunkTotal = ranges.map((r) => r.end - r.start);
@@ -765,6 +810,7 @@ async function renderParallel(
         endFrame: range.end,
         thumbFile: opts.thumbFile && thumbFrame >= range.start && thumbFrame < range.end ? opts.thumbFile : undefined,
         thumbFrame: opts.thumbFile && thumbFrame >= range.start && thumbFrame < range.end ? thumbFrame : undefined,
+        timeline: { lines: plan.lines, starts: plan.starts, durations: plan.durations, total: plan.total },
       };
       const jobFile = path.join(workDir, `job-${idx}.json`);
       await fs.writeFile(jobFile, JSON.stringify(job));
@@ -795,7 +841,7 @@ async function renderParallel(
           const sceneIdx = sceneAtFrame(plan, fps, maxDone);
           sendReport(
             `Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`,
-            15 + Math.round((75 * maxDone) / plan.frames),
+            25 + Math.round((65 * maxDone) / plan.frames),
           );
         }
       });
@@ -813,7 +859,7 @@ async function renderParallel(
     });
 
     try {
-      await Promise.all([Promise.all(childDone), audioPromise, captionPromise]);
+      await Promise.all(childDone);
     } catch (e) {
       if (poller.isCancelled()) throw new JobCancelledError();
       if (fatalError) throw fatalError;
@@ -821,8 +867,7 @@ async function renderParallel(
     }
     if (poller.isCancelled()) throw new JobCancelledError();
     if (fatalError) throw fatalError;
-    const audioFile = await audioPromise;
-    if (process.env.TOWN_RENDER_TIMING) console.error(`[parent] chunks+audio+captions done in ${Date.now() - __p0}ms`);
+    if (process.env.TOWN_RENDER_TIMING) console.error(`[parent] chunks done in ${Date.now() - __p0}ms`);
     const sceneIdx = sceneAtFrame(plan, fps, plan.frames - 1);
     await report(`Rendering 3D scene ${sceneIdx + 1}/${plan.dirs.length}`, 90);
 
@@ -867,6 +912,7 @@ async function renderParallel(
       fps,
       scenes: plan.dirs.length,
       engine: "builtin-town3d-v2-parallel",
+      timeline: { lines: plan.lines, starts: plan.starts, durations: plan.durations, total: plan.total },
     };
   } finally {
     await cleanup();
@@ -877,31 +923,58 @@ export async function renderTownMovie(input: TownMovieOptions): Promise<TownMovi
   const fps = input.fps ?? 60;
   // Strip raw stage tags from captions before they are drawn or spoken.
   const opts: TownMovieOptions = { ...input, script: sanitizeScript(input.script) };
-  const plan = buildPlan({ script: opts.script, cast: opts.cast, fps });
+  const outDir = path.dirname(opts.outFile);
+  await fs.mkdir(outDir, { recursive: true });
+  const audioDir = await fs.mkdtemp(path.join(outDir, ".townaudio-"));
   let highest = 0;
   const report = async (stage: string, percent: number) => {
     highest = Math.max(highest, Math.min(100, Math.round(percent)));
     await opts.progress?.(stage, highest);
   };
-  const jobs = townRenderJobs(plan.frames);
 
-  if (jobs > 1) {
-    try {
-      return await renderParallel(opts, plan, jobs, report);
-    } catch (e) {
-      if (isJobCancelled(e)) throw e;
-      // Parallel path is an accelerator only. Fall back to one process so the
-      // video still finishes. Never log secrets; the error is short.
-      const message = e instanceof Error ? e.message : String(e);
-      console.warn("[town3d] parallel render failed, using single process:", message);
-      await Promise.resolve(opts.onWarning?.(`Parallel 3D render failed; using single process: ${message}`)).catch(() => undefined);
+  try {
+    // Voices are generated before frames so mouth motion, camera focus and
+    // captions can follow the real audio timing.
+    const timeline = await buildVoiceTimeline({
+      script: opts.script,
+      cast: opts.cast,
+      voiceId: opts.voice,
+      workDir: audioDir,
+      durations: sceneDurations(opts.script),
+      onProgress: async (done, total) => {
+        if (total > 0) await report("Building 3D town & characters", Math.round((done / total) * 25));
+      },
+    });
+    const plan = buildPlan({ script: opts.script, cast: opts.cast, fps, timeline });
+    const soundtrack = buildSoundtrack(plan.audioOptions);
+    const audioFile = await writeStoryAudio({
+      soundtrack,
+      lines: timeline.lines,
+      total: plan.total,
+      workDir: audioDir,
+    });
+    const jobs = townRenderJobs(plan.frames);
+
+    if (jobs > 1) {
+      try {
+        return await renderParallel(opts, plan, jobs, report, audioFile);
+      } catch (e) {
+        if (isJobCancelled(e)) throw e;
+        // Parallel path is an accelerator only. Fall back to one process so the
+        // video still finishes. Never log secrets; the error is short.
+        const message = e instanceof Error ? e.message : String(e);
+        console.warn("[town3d] parallel render failed, using single process:", message);
+        await Promise.resolve(opts.onWarning?.(`Parallel 3D render failed; using single process: ${message}`)).catch(() => undefined);
+      }
     }
+    const fallbackReport = async (stage: string, percent: number) => {
+      const label = jobs > 1 ? stage.replace(/^Rendering 3D scene/, "Finishing 3D render · scene") : stage;
+      await report(label, percent);
+    };
+    return await renderSingle(opts, plan, fallbackReport, audioFile);
+  } finally {
+    await fs.rm(audioDir, { recursive: true, force: true }).catch(() => undefined);
   }
-  const fallbackReport = async (stage: string, percent: number) => {
-    const label = jobs > 1 ? stage.replace(/^Rendering 3D scene/, "Finishing 3D render · scene") : stage;
-    await report(label, percent);
-  };
-  return renderSingle(opts, plan, fallbackReport);
 }
 
 export { sceneDurations };

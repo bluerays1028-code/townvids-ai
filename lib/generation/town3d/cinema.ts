@@ -30,7 +30,7 @@ export const CAMERA_PRESETS: { id: CameraPresetId; label: string; hint: string }
 
 export type CharacterSeed = { spec: AvatarSpec; name: string };
 
-export type AvatarShot = { spec: AvatarSpec; state: AvatarState };
+export type AvatarShot = { spec: AvatarSpec; state: AvatarState; name?: string };
 
 export type BeatDirection = {
   preset: CameraPresetId;
@@ -160,8 +160,8 @@ export function directScene(opts: {
         headYaw: 0.25 + Math.sin(animT * 0.7 + 1) * 0.12,
       };
       return [
-        { spec: a, state: aState },
-        { spec: b, state: bState },
+        { spec: a, state: aState, name: first?.name },
+        { spec: b, state: bState, name: second?.name },
       ];
     };
     base.speed = (p) => (p > 0.78 ? 0.55 : 1);
@@ -215,10 +215,10 @@ export function directScene(opts: {
         face: "neutral",
       };
       return [
-        { spec: a, state: friend },
-        { spec: b, state: leaver },
-        { spec: { ...spec(second ?? first, 2, "POPULAR_RICH"), color: "#6f8fd8" }, state: g1 },
-        { spec: { ...spec(first ?? second, 3, "POPULAR_RICH"), color: "#d8a3c8" }, state: g2 },
+        { spec: a, state: friend, name: first?.name },
+        { spec: b, state: leaver, name: second?.name },
+        { spec: { ...spec(second ?? first, 2, "POPULAR_RICH"), color: "#6f8fd8" }, state: g1, name: (second ?? first)?.name },
+        { spec: { ...spec(first ?? second, 3, "POPULAR_RICH"), color: "#d8a3c8" }, state: g2, name: (first ?? second)?.name },
       ];
     };
     base.speed = (p) => (p > 0.55 ? 0.55 : 0.9);
@@ -257,8 +257,8 @@ export function directScene(opts: {
         face: "neutral",
       };
       return [
-        { spec: a, state: lonely },
-        { spec: b, state: walker },
+        { spec: a, state: lonely, name: first?.name },
+        { spec: b, state: walker, name: second?.name },
       ];
     };
     base.speed = (p) => (p > 0.6 ? 0.5 : 0.85);
@@ -296,8 +296,8 @@ export function directScene(opts: {
         headYaw: headTurn * 1.15,
       };
       return [
-        { spec: a, state: aState },
-        { spec: b, state: bState },
+        { spec: a, state: aState, name: first?.name },
+        { spec: b, state: bState, name: second?.name },
       ];
     };
     base.speed = () => 0.45;
@@ -336,8 +336,8 @@ export function directScene(opts: {
         scale: 0.72,
       };
       return [
-        { spec: a, state: regret },
-        { spec: b, state: behind },
+        { spec: a, state: regret, name: first?.name },
+        { spec: b, state: behind, name: second?.name },
       ];
     };
     base.speed = (p) => (p > 0.78 ? 0.42 : 0.7);
@@ -372,8 +372,8 @@ export function directScene(opts: {
       face,
     };
     return [
-      { spec: a, state },
-      { spec: b, state: state2 },
+      { spec: a, state, name: first?.name },
+      { spec: b, state: state2, name: second?.name },
     ];
   };
   base.speed = (p) => (p > 0.8 ? 0.65 : 1);

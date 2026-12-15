@@ -64,7 +64,7 @@ export async function cleanupOrphanedTemps(opts: { maxAgeMs?: number } = {}): Pr
     purgeDir(path.join(STORAGE, "audio"), { maxAgeMs }),
     purgeDir(path.join(STORAGE, "videos"), {
       maxAgeMs,
-      prefixes: [".townchunks-", ".townsingle-", "tmp-"],
+      prefixes: [".townchunks-", ".townsingle-", ".townaudio-", "tmp-"],
     }),
     purgeDir(os.tmpdir(), {
       maxAgeMs,

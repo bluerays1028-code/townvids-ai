@@ -9,9 +9,8 @@ import { frameConcurrency, mapLimit, ttsConcurrency } from "./parallel";
 import { castLookMap } from "./scenes";
 import { measureText, textSvg, wrap } from "./pixelfont";
 import { resolveCast } from "./cast";
-import { aspectSize, voiceEdge, defaultRole } from "../presets";
+import { aspectSize, voiceEdge, defaultRole, STYLES } from "../presets";
 import { renderTownMovie } from "./town3d/movie";
-import { sceneDurations } from "./town3d/movie";
 import { renderStagePercent } from "../stages";
 import type { RoleId } from "./town3d/avatar";
 
@@ -99,14 +98,14 @@ export async function renderVideo(opts: {
   const W = parseInt(wStr, 10);
   const H = parseInt(hStr, 10);
 
-  // The 3D town renderer is used for In This Town and for silent edits. It
-  // always has an audio track, and it adds TTS narration unless voice is silent.
-  if (opts.voice === "silent" || opts.style === "inthistown") {
+  // Every built-in style uses the continuous 3D town renderer. It animates
+  // every frame at 60fps with camera moves, character motion and lip-sync.
+  if (opts.voice === "silent" || STYLES.some((s) => s.id === opts.style)) {
     const base = path.basename(opts.outFile, ".mp4");
     const thumb = path.join(STORAGE, "thumbs", `${base}.jpg`);
     const cast = resolveCast(opts.castIds).map((c, i) => {
       const role = (opts.roles?.[c.id] || defaultRole(i)) as RoleId;
-      return { spec: { color: c.color, look: c.look, role }, name: c.name, role };
+      return { id: c.id, spec: { color: c.color, look: c.look, role }, name: c.name, role };
     });
     const rendered = await renderTownMovie({
       script,
@@ -128,15 +127,20 @@ export async function renderVideo(opts: {
     if (!(await hasAudioStream(rendered.filePath))) {
       throw new Error("3D render finished without an audio stream");
     }
-    const durations = sceneDurations(script);
-    let cursor = 0;
-    const cues = script.scenes
-      .map((scene, i) => {
-        const start = cursor;
-        cursor += durations[i] ?? 3;
-        return scene.caption ? { start, end: cursor, text: scene.caption } : null;
-      })
-      .filter(Boolean) as { start: number; end: number; text: string }[];
+    // Subtitle cues follow the same per-line voice timeline as the captions.
+    const cues = rendered.timeline.lines.length
+      ? rendered.timeline.lines.map((line) => ({
+          start: line.start,
+          end: line.end,
+          text: line.speakerId === "narrator" ? line.text : `${line.speaker}: ${line.text}`,
+        }))
+      : script.scenes
+          .map((scene, i) => {
+            const start = rendered.timeline.starts[i] ?? 0;
+            const end = start + (rendered.timeline.durations[i] ?? 3);
+            return scene.caption ? { start, end, text: scene.caption } : null;
+          })
+          .filter(Boolean) as { start: number; end: number; text: string }[];
     const srtOut = path.join(STORAGE, "videos", `${base}.srt`);
     await fs.writeFile(
       srtOut,

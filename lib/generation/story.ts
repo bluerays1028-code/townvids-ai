@@ -219,7 +219,7 @@ async function generateWithLLM(opts: Parameters<typeof generateScript>[0]): Prom
   const cast = opts.cast.map((c) => `${c.name} (${c.trait})`).join(", ") || "Cody, Mia, Officer Dan";
   const sys = `You write short vertical videos about a blocky Roblox-style town. Return STRICT JSON only:
 {"title":"","logline":"","hook":"","hashtags":["#"],"description":"","scenes":[{"heading":"","location":"","environment":"${opts.environment}","timeOfDay":"day|sunset|night","camera":"wide|close|pan-left|pan-right|zoom","cast":["name"],"lines":[{"speaker":"","speakerId":"","text":"","emotion":""}]}]}
-Rules: write exactly ${sceneCount} scenes (one scene for every 5-8 seconds). Each line is spoken dialogue, 6-16 words, natural and punchy. Do not use stage directions or square-bracket tags. Use only these speakers: ${cast}. Keep total spoken words under ${Math.round(opts.durationSec * 2.6)}. Make it original, dramatic and addictive.`;
+Rules: write exactly ${sceneCount} scenes (one scene for every 5-8 seconds). Start each scene with one short Narrator line (speaker "Narrator", speakerId "narrator") that sets the scene. Then add spoken dialogue between the characters, 4-10 words per line, natural and punchy. Do not use stage directions or square-bracket tags. Use only these speakers: ${cast}, plus Narrator. Keep total spoken words under ${Math.round(opts.durationSec * 2.6)}. Make it original, dramatic and addictive.`;
   const base = opts.baseUrl || "https://api.openai.com/v1";
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
@@ -251,8 +251,14 @@ Rules: write exactly ${sceneCount} scenes (one scene for every 5-8 seconds). Eac
       sfx: s.sfx,
       durationSec: opts.durationSec / sceneCount,
       lines: (s.lines || []).map((l: any) => {
-        const found = opts.cast.find((c) => c.name === l.speaker) || opts.cast[0];
-        return { speaker: l.speaker || found?.name || "Cody", speakerId: found?.id || "cody", text: String(l.text || ""), emotion: l.emotion };
+        const isNarrator = String(l.speakerId || "").toLowerCase() === "narrator" || String(l.speaker || "").toLowerCase() === "narrator";
+        const found = opts.cast.find((c) => c.id === l.speakerId || c.name.toLowerCase() === String(l.speaker || "").toLowerCase()) || opts.cast[0];
+        return {
+          speaker: isNarrator ? "Narrator" : l.speaker || found?.name || "Cody",
+          speakerId: isNarrator ? "narrator" : found?.id || "cody",
+          text: String(l.text || ""),
+          emotion: l.emotion,
+        };
       }),
     };
   });
@@ -278,6 +284,7 @@ export function builtinScript(opts: Parameters<typeof generateScript>[0]): Scrip
   const scenes: Scene[] = [];
   const subject = opts.prompt.replace(/[.!?]+$/, "").trim();
   const envLabelName = environmentOf(opts.environment).label;
+  const hookLine = pick(HOOKS[style] ?? HOOKS.comedy, r);
 
   for (let i = 0; i < sceneCount; i++) {
     const beat = beats[i % beats.length];
@@ -285,6 +292,7 @@ export function builtinScript(opts: Parameters<typeof generateScript>[0]): Scrip
     const a = cast[(i + 1) % cast.length];
     const b = cast[(i + 2) % cast.length] ?? cast[0];
     const sceneLines: Line[] = [
+      { speaker: "Narrator", speakerId: "narrator", text: i === 0 ? hookLine : beat.heading, emotion: "calm" },
       { speaker: a.name, speakerId: a.id, text: i === 0 ? pair[0] : pick(variants(pair[0], r), r).toString(), emotion: beat.mood },
       { speaker: b.name, speakerId: b.id, text: pair[1], emotion: beat.mood },
     ];
@@ -305,7 +313,7 @@ export function builtinScript(opts: Parameters<typeof generateScript>[0]): Scrip
   return {
     title,
     logline: subject,
-    hook: pick(HOOKS[style] ?? HOOKS.comedy, r),
+    hook: hookLine,
     hashtags: ["#roblox", "#storytime", "#townstory", `#${style}`, "#ai"],
     description: `${subject} — an original AI-generated town story. ${pick(HOOKS[style] ?? HOOKS.comedy, r)}`,
     scenes,
